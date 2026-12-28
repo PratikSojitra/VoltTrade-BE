@@ -41,3 +41,7 @@ lerna-debug.log*
 # Prisma
 /prisma/data.db
 /prisma/data.db-journal
+
+# VoltTrade local data: login, API keys, broker session, candles, training file
+/data
+/test-data

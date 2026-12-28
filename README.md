@@ -1,98 +1,59 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# VoltTrade backend
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+Finds chart patterns in daily Nifty 50 prices, paper trades them, and learns from the results. Fake money only: it cannot place real orders.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+NestJS 11, TypeScript, Node 24. **No database is needed.** Everything is saved in the `data` folder.
 
-## Description
+## Start
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+Easiest: double-click `Start VoltTrade.cmd` in the folder above, or run `tools/start.ps1`. By hand:
 
-## Project setup
-
-```bash
-$ npm install
+```powershell
+npm ci
+npm run build
+npm run start:prod
 ```
 
-## Compile and run the project
+It runs at `http://127.0.0.1:4000/api` and only this PC can reach it. Then start the frontend (`VoltTrade-FE`) and open `http://127.0.0.1:3100`. The first visit asks you to create your login.
 
-```bash
-# development
-$ npm run start
+Starting prices (2017 to 24 December 2026) load by themselves from `../docs/agent-handoff/data/adjusted-1d-fixture.json`. Without that file, connect Angel One once and the app downloads the history.
 
-# watch mode
-$ npm run start:dev
+## New daily prices from Angel One
 
-# production mode
-$ npm run start:prod
+1. Sign in at https://smartapi.angelone.in and create an app. Redirect URL: `http://127.0.0.1`. If it asks for a static IP, enter your current public IP; Angel One needs it for orders, which this app never sends.
+2. On "Enable TOTP", add the secret to an authenticator app. Do not save it in this project.
+3. Copy `.env.example` to `.env`, fill in `ANGEL_API_KEY`, `ANGEL_CLIENT_CODE`, and `ANGEL_PUBLIC_IP`, and restart.
+4. After 6 PM, open the dashboard and enter your PIN and 6-digit code. This is needed once a day. Days you miss are downloaded next time.
+
+## The data folder
+
+| File | Content |
+|---|---|
+| `training.jsonl` | **The one training file**: patterns, results, decisions, models. See [docs/TRAINING_FILE.md](docs/TRAINING_FILE.md) |
+| `bot-accounts.json` | Paper accounts and their trades |
+| `candles-1d.json` | Daily prices as the broker sent them |
+| `ai-providers.json`, `app-secret` | Encrypted AI keys, and the secret that opens them |
+| `journal.json`, `watchlist.json` | Your own paper trades and stock list |
+| `backtests/`, `reviews.json` | Saved backtests and AI reviews |
+| `backups/` | A compressed copy of these files for each of the last 14 days the app ran, without prices |
+| `owner.json`, `sessions.json` | Login, as hashes only |
+| `angel-session.json` | Today's Angel One session |
+
+- **Backups** are made daily, on this same disk. Set `BACKUP_DIR` in `.env` to use another drive. Keep them private: they include your encrypted keys and the secret that opens them.
+- **Restore** by stopping the app, unpacking the `.gz` files of one day, and putting them back in `data`.
+- **Forgot the password?** Stop the app, delete `owner.json` and `sessions.json`, and start again.
+- Never commit this folder. Git ignores it.
+
+## Splits and bonuses
+
+Angel One does not adjust old prices. Add one line to `seed/corporate_actions.csv` (`symbol,ex_date,factor`; a 1:1 bonus or a 1:2 split has factor 2) and restart. The dashboard warns when a stock opens more than 8% lower. After a Nifty 50 change, update `seed/nifty50.csv`, `seed/angel_tokens.csv`, and `seed/index_members.csv`.
+
+## Check the code
+
+```powershell
+npm run lint
+npm test
+npm run test:e2e
 ```
 
-## Run tests
-
-```bash
-# unit tests
-$ npm run test
-
-# e2e tests
-$ npm run test:e2e
-
-# test coverage
-$ npm run test:cov
-```
-
-## Deployment
-
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
-
-```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
-```
-
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
-
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+Tests on real prices need `test-data/adjusted-1d-fixture.json`, a copy of the starting prices. It is not in git, because broker data must not be shared. Without it they are skipped.

@@ -1,0 +1,67 @@
+import {
+  Body,
+  ConflictException,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Param,
+  ParseIntPipe,
+  Patch,
+  Post,
+} from '@nestjs/common';
+import { IsIn, IsOptional, IsString, Length, MaxLength } from 'class-validator';
+import { BotStore } from '../bot/bot.store';
+import type { ProviderKind } from './llm.client';
+import { ProvidersService } from './providers.service';
+
+class AddProviderDto {
+  @IsString() @Length(1, 40) name: string;
+  @IsIn(['ANTHROPIC', 'OPENAI_COMPATIBLE']) kind: ProviderKind;
+  @IsOptional() @IsString() @MaxLength(300) baseUrl?: string;
+  @IsOptional() @IsString() @MaxLength(500) apiKey?: string;
+}
+class KeyDto {
+  @IsString() @Length(1, 500) apiKey: string;
+}
+class TestDto {
+  @IsString() @Length(1, 200) model: string;
+}
+
+@Controller('ai/providers')
+export class ProvidersController {
+  constructor(
+    private readonly providers: ProvidersService,
+    private readonly bots: BotStore,
+  ) {}
+
+  @Get() list() {
+    return this.providers.list();
+  }
+  @Post() add(@Body() body: AddProviderDto) {
+    return this.providers.add(body);
+  }
+  @Patch(':id') setKey(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: KeyDto,
+  ) {
+    return this.providers.setKey(id, body.apiKey);
+  }
+  @Delete(':id') @HttpCode(204) remove(@Param('id', ParseIntPipe) id: number) {
+    const user = this.bots.accounts.find((a) => a.providerId === id);
+    if (user)
+      throw new ConflictException(
+        `The bot account "${user.name}" uses this provider. Delete that account first.`,
+      );
+    this.providers.remove(id);
+  }
+  @Get(':id/models') models(@Param('id', ParseIntPipe) id: number) {
+    return this.providers.models(id);
+  }
+  @Post(':id/test') @HttpCode(200) test(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: TestDto,
+  ) {
+    return this.providers.test(id, body.model);
+  }
+}

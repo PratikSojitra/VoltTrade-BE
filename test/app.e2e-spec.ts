@@ -1,25 +1,454 @@
-import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from 'fs';
+import { createServer, IncomingMessage, Server, ServerResponse } from 'http';
+import type { AddressInfo } from 'net';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import request from 'supertest';
 import { App } from 'supertest/types';
-import { AppModule } from './../src/app.module';
 
-describe('AppController (e2e)', () => {
+const FIXTURE = 'test-data/adjusted-1d-fixture.json';
+const KEY = 'gemini-secret-key-987';
+const PASSWORD = 'correct horse battery';
+const dir = mkdtempSync(join(tmpdir(), 'volttrade-e2e-'));
+process.env.DATA_DIR = dir;
+process.env.START_CANDLES = FIXTURE;
+delete process.env.ANGEL_API_KEY;
+
+jest.setTimeout(60_000);
+const withPrices = existsSync(FIXTURE) ? it : it.skip;
+
+describe('VoltTrade API', () => {
   let app: INestApplication<App>;
+  let ai: Server;
+  let aiUrl: string;
+  let cookie = '';
+  let aiCalls = 0;
+  const http = () => request(app.getHttpServer());
+  const get = (path: string) => http().get(`/api${path}`).set('Cookie', cookie);
+  const post = (path: string, body: object = {}) =>
+    http().post(`/api${path}`).set('Cookie', cookie).send(body);
+  const until = async (done: () => Promise<boolean>) => {
+    for (let i = 0; i < 300; i++) {
+      if (await done()) return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error('Took too long');
+  };
 
-  beforeEach(async () => {
-    const moduleFixture: TestingModule = await Test.createTestingModule({
+  beforeAll(async () => {
+    ai = createServer((req, res) => {
+      let body = '';
+      req.on('data', (part: Buffer) => (body += part.toString()));
+      req.on('end', () => reply(req, res, body));
+    });
+    const reply = (req: IncomingMessage, res: ServerResponse, body: string) => {
+      const isKeyOk = req.headers.authorization === `Bearer ${KEY}`;
+      res.writeHead(isKeyOk ? 200 : 400, {
+        'Content-Type': 'application/json',
+      });
+      if (!isKeyOk)
+        return res.end(
+          JSON.stringify({
+            error: {
+              message: `API key not valid: ${req.headers.authorization}`,
+            },
+          }),
+        );
+      if (req.url === '/models')
+        return res.end(
+          JSON.stringify({
+            object: 'list',
+            data: [{ id: 'gemini-test' }, { id: 'text-embedding-1' }],
+          }),
+        );
+      if (body.includes('You review the record')) {
+        const review = JSON.stringify({
+          summary: 'Few trades.',
+          findings: [],
+          suggestions: ['Keep notes'],
+        });
+        return res.end(
+          JSON.stringify({
+            choices: [
+              {
+                index: 0,
+                finish_reason: 'stop',
+                message: { role: 'assistant', content: review },
+              },
+            ],
+            usage: { prompt_tokens: 50, completion_tokens: 5 },
+          }),
+        );
+      }
+      aiCalls++;
+      const content = JSON.stringify({
+        action: aiCalls % 2 ? 'TAKE' : 'SKIP',
+        confidence: 60,
+        reason: 'Fake answer.',
+      });
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              index: 0,
+              finish_reason: 'stop',
+              message: { role: 'assistant', content },
+            },
+          ],
+          usage: { prompt_tokens: 100, completion_tokens: 10 },
+        }),
+      );
+    };
+    await new Promise<void>((resolve) => ai.listen(0, '127.0.0.1', resolve));
+    aiUrl = `http://127.0.0.1:${(ai.address() as AddressInfo).port}`;
+    // Loaded late, so the settings above are in place.
+    const { AppModule } =
+      jest.requireActual<typeof import('../src/app.module')>(
+        '../src/app.module',
+      );
+    const { configureApp } =
+      jest.requireActual<typeof import('../src/app.setup')>('../src/app.setup');
+    const module = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
-
-    app = moduleFixture.createNestApplication();
+    app = module.createNestApplication();
+    configureApp(app);
     await app.init();
   });
+  afterAll(async () => {
+    await app.close();
+    ai.close();
+  });
 
-  it('/ (GET)', () => {
-    return request(app.getHttpServer())
-      .get('/')
+  it('is healthy without a login, and private otherwise', async () => {
+    await http()
+      .get('/api/health')
       .expect(200)
-      .expect('Hello World!');
+      .expect({ status: 'ok', storage: 'files' });
+    for (const path of [
+      '/status',
+      '/bot/accounts',
+      '/ai/providers',
+      '/training/export',
+      '/auth/me',
+    ])
+      await http().get(`/api${path}`).expect(401);
+    await http().get('/api/nope').expect(404);
+  });
+
+  it('creates the owner once, with a long password', async () => {
+    await http().get('/api/auth/state').expect({ hasOwner: false });
+    await http()
+      .post('/api/auth/setup')
+      .send({ username: 'me', password: 'short' })
+      .expect(400);
+    const created = await http()
+      .post('/api/auth/setup')
+      .send({ username: 'me', password: PASSWORD })
+      .expect(200);
+    cookie = created.headers['set-cookie'][0];
+    expect(cookie).toMatch(/HttpOnly/);
+    expect(cookie).toMatch(/SameSite=Strict/);
+    await http()
+      .post('/api/auth/setup')
+      .send({ username: 'other', password: PASSWORD })
+      .expect(409);
+    await get('/auth/me').expect(200).expect({ username: 'me' });
+  });
+
+  it('logs out for real', async () => {
+    const login = await http()
+      .post('/api/auth/login')
+      .send({ username: 'me', password: PASSWORD })
+      .expect(200);
+    const second = login.headers['set-cookie'][0];
+    await http().post('/api/auth/logout').set('Cookie', second).expect(204);
+    await http().get('/api/auth/me').set('Cookie', second).expect(401);
+    await get('/auth/me').expect(200);
+  });
+
+  it('keeps API keys secret and saves nothing with a wrong address', async () => {
+    await post('/ai/providers', {
+      name: 'Bad',
+      kind: 'OPENAI_COMPATIBLE',
+      baseUrl: 'http://example.com',
+      apiKey: KEY,
+    }).expect(400);
+    const added = await post('/ai/providers', {
+      name: 'Gemini',
+      kind: 'OPENAI_COMPATIBLE',
+      baseUrl: aiUrl,
+      apiKey: 'wrong-key-1',
+    }).expect(201);
+    expect(added.body).toMatchObject({ id: 1, keyLast4: 'ey-1' });
+    const refused = await get('/ai/providers/1/models').expect(400);
+    expect(JSON.stringify(refused.body)).not.toContain('wrong-key-1');
+    await http()
+      .patch('/api/ai/providers/1')
+      .set('Cookie', cookie)
+      .send({ apiKey: KEY })
+      .expect(200);
+    await get('/ai/providers/1/models').expect(200).expect(['gemini-test']);
+    for (const file of readdirSync(dir, { withFileTypes: true }))
+      if (file.isFile())
+        expect(readFileSync(join(dir, file.name), 'utf8')).not.toContain(KEY);
+  });
+
+  withPrices('runs an AI account beside a rules-only twin', async () => {
+    await until(async () => {
+      const { body } = await get('/status');
+      return body.training.patterns > 6000 && !body.progress;
+    });
+    const wanted = {
+      name: 'Gemini bot',
+      brain: 'AI',
+      providerId: 1,
+      model: 'gemini-test',
+      startDay: '2026-09-30',
+    };
+    await post('/bot/accounts', wanted).expect(400); // not tested yet
+    const tested = await post('/ai/providers/1/test', {
+      model: 'gemini-test',
+    }).expect(200);
+    expect(tested.body).toMatchObject({
+      ok: true,
+      decision: { action: 'TAKE' },
+    });
+    const estimate = await get('/bot/estimate?startDay=2026-09-30').expect(200);
+    aiCalls = 0;
+    await post('/bot/accounts', wanted).expect(201);
+    await until(async () => {
+      const { body } = await get('/bot/accounts');
+      return (
+        body.length === 2 &&
+        body.every((a: { daysLeft: number }) => a.daysLeft === 0)
+      );
+    });
+    expect(aiCalls).toBe(estimate.body.patterns);
+    const { body: accounts } = await get('/bot/accounts');
+    expect(accounts.map((a: { brain: string }) => a.brain)).toEqual([
+      'RULES',
+      'AI',
+    ]);
+    const { body: detail } = await get(
+      `/bot/accounts/${accounts[1].id}`,
+    ).expect(200);
+    expect(detail.trades.length).toBeGreaterThan(0);
+    expect(detail.decisions).toHaveLength(estimate.body.patterns);
+    expect(detail.values.at(-1).day).toBe('2026-12-24');
+    await http()
+      .delete('/api/ai/providers/1')
+      .set('Cookie', cookie)
+      .expect(409);
+    // Holding the stocks is shown beside the bot, day by day.
+    expect(detail.hold.map((v: { day: string }) => v.day)).toEqual(
+      detail.values.map((v: { day: string }) => v.day),
+    );
+    expect(detail.holdReturnPct).toBeCloseTo(
+      100 * (detail.hold.at(-1).value / 1_000_000 - 1),
+      6,
+    );
+  });
+
+  withPrices('compares AI accounts and writes a review', async () => {
+    await get('/bot/compare').expect(200).expect({});
+    await post('/bot/accounts', {
+      name: 'Second bot',
+      brain: 'AI',
+      providerId: 1,
+      model: 'gemini-test',
+      startDay: '2026-10-30',
+    }).expect(201);
+    await until(async () =>
+      (await get('/bot/accounts')).body.every(
+        (a: { daysLeft: number }) => a.daysLeft === 0,
+      ),
+    );
+    const { body } = await get('/bot/compare').expect(200);
+    expect(body.rows).toHaveLength(2);
+    expect(body.patterns).toBeGreaterThan(0);
+    for (const row of body.rows)
+      expect(row.take.trades + row.skip.trades).toBe(body.patterns);
+    const bot = body.rows[0].id;
+    const { body: review } = await post('/reviews', {
+      providerId: 1,
+      model: 'gemini-test',
+      accountId: bot,
+    }).expect(201);
+    expect(review).toMatchObject({
+      summary: 'Few trades.',
+      provider: 'Gemini',
+      accountId: bot,
+    });
+    expect((await get(`/reviews?accountId=${bot}`)).body).toEqual([review]);
+    await post('/reviews', { providerId: 1, model: 'gemini-test' }).expect(422); // no journal trades yet
+  });
+
+  withPrices('serves stocks, candles, and the watchlist', async () => {
+    const { body: stocks } = await get('/stocks').expect(200);
+    expect(stocks).toHaveLength(50);
+    expect(
+      stocks.find((x: { symbol: string }) => x.symbol === 'M&M'),
+    ).toMatchObject({ isWatched: false, day: '2026-12-24' });
+    const { body } = await get('/candles?symbol=M%26M&limit=300').expect(200);
+    expect(body.candles).toHaveLength(300);
+    const days = body.candles.map((c: { day: string }) => c.day);
+    expect(days).toEqual([...new Set(days)].sort());
+    await get('/candles?symbol=NOPE').expect(404);
+    await get('/candles?symbol=TCS&limit=5001').expect(400);
+    for (let i = 0; i < 2; i++)
+      await http()
+        .put('/api/watchlist/M%26M')
+        .set('Cookie', cookie)
+        .expect(204);
+    const watched = (await get('/stocks')).body.filter(
+      (x: { isWatched: boolean }) => x.isWatched,
+    );
+    expect(watched.map((x: { symbol: string }) => x.symbol)).toEqual(['M&M']);
+    for (let i = 0; i < 2; i++)
+      await http()
+        .delete('/api/watchlist/M%26M')
+        .set('Cookie', cookie)
+        .expect(204);
+    await http().put('/api/watchlist/NOPE').set('Cookie', cookie).expect(404);
+  });
+
+  withPrices('lists patterns with their status and shape', async () => {
+    const { body: all } = await get('/patterns?limit=2000').expect(200);
+    expect(all.total).toBe(1926);
+    const known = all.patterns.find(
+      (p: { id: string }) => p.id === 'STRICT:RELIANCE:BULL_FLAG:2025-12-19',
+    );
+    expect(known.level).toBeCloseTo(1559.8, 6);
+    expect(known.stop).toBeCloseTo(1517.6, 6);
+    const { body: open } = await get('/patterns?status=OPEN').expect(200);
+    expect(open.total).toBeGreaterThan(0);
+    for (const p of open.patterns)
+      expect(['WAITING', 'ACTIVE']).toContain(p.status);
+    const { body: shape } = await get(
+      `/patterns/shape?id=${encodeURIComponent(known.id)}`,
+    ).expect(200);
+    expect(shape.points.map((p: { label: string }) => p.label)).toEqual([
+      'base',
+      'pole',
+      'flagLow',
+    ]);
+    expect(
+      shape.startDay < shape.points[0].day ||
+        shape.startDay === shape.points[0].day,
+    ).toBe(true);
+    await get('/patterns/shape?id=nope').expect(404);
+    await get('/patterns?pattern=HEAD').expect(400);
+  });
+
+  withPrices('keeps a journal of own trades', async () => {
+    const { body: stocks } = await get('/stocks');
+    const close = stocks.find(
+      (x: { symbol: string }) => x.symbol === 'TCS',
+    ).close;
+    const plan = {
+      symbol: 'TCS',
+      qty: 5,
+      entry: close,
+      stop: close * 0.95,
+      target: close * 1.1,
+    };
+    await post('/journal', { ...plan, stop: close * 1.01 }).expect(400);
+    await post('/journal', { ...plan, qty: 1.5 }).expect(400);
+    const { body: trade } = await post('/journal', {
+      ...plan,
+      notes: 'Test',
+    }).expect(201);
+    await http()
+      .patch(`/api/journal/${trade.id}`)
+      .set('Cookie', cookie)
+      .send({ exitPrice: close * 1.05 })
+      .expect(200);
+    await http()
+      .patch(`/api/journal/${trade.id}`)
+      .set('Cookie', cookie)
+      .send({ stop: close * 0.9 })
+      .expect(409);
+    await http()
+      .delete(`/api/journal/${trade.id}`)
+      .set('Cookie', cookie)
+      .expect(409);
+    const { body } = await get('/journal').expect(200);
+    expect(body.stats.trades).toBe(1);
+    expect(body.comparison.rows[0]).toMatchObject({
+      name: 'You',
+      isYou: true,
+      trades: 1,
+    });
+  });
+
+  withPrices('runs, saves, and deletes a backtest', async () => {
+    await post('/backtests', { from: '2025-01-01', to: '2024-01-01' }).expect(
+      400,
+    );
+    await post('/backtests', { from: '2001-01-01', to: '2002-01-01' }).expect(
+      422,
+    );
+    const { body: run } = await post('/backtests', {
+      pattern: 'BULL_FLAG',
+      from: '2017-01-01',
+      to: '2026-12-31',
+    }).expect(201);
+    expect(run).toMatchObject({ found: 854, verdict: 'NO_EDGE' });
+    expect(run.metrics.avgR).toBeCloseTo(-0.049, 2);
+    expect(Math.abs(run.foundInShuffled / 775 - 1)).toBeLessThan(0.1);
+    const { body: again } = await get(`/backtests/${run.id}`).expect(200);
+    expect(again).toEqual(run);
+    expect((await get('/backtests')).body[0].trades).toBeUndefined();
+    await http()
+      .delete(`/api/backtests/${run.id}`)
+      .set('Cookie', cookie)
+      .expect(204);
+    await get(`/backtests/${run.id}`).expect(404);
+  });
+
+  it('exports the whole training file', async () => {
+    const file = await get('/training/export')
+      .buffer(true)
+      .parse((res, done) => {
+        const parts: Buffer[] = [];
+        res.on('data', (part: Buffer) => parts.push(part));
+        res.on('end', () => done(null, Buffer.concat(parts)));
+      })
+      .expect(200);
+    expect(file.headers['content-disposition']).toContain(
+      'volttrade-training.jsonl',
+    );
+    const text = (file.body as Buffer).toString();
+    expect(JSON.parse(text.slice(0, text.indexOf('\n')))).toMatchObject({
+      type: 'meta',
+      version: 1,
+    });
+    expect(text).not.toContain(KEY);
+  });
+
+  it('explains what is missing before connecting Angel One', async () => {
+    const reply = await post('/broker/session', {
+      pin: '1234',
+      totp: '123456',
+    }).expect(400);
+    expect(reply.body.message).toContain('ANGEL_API_KEY');
+    await post('/broker/session', { pin: '1234', totp: '12' }).expect(400);
+  });
+
+  it('blocks guessing after 5 wrong passwords, even in parallel', async () => {
+    const tries = Array.from({ length: 7 }, () =>
+      http()
+        .post('/api/auth/login')
+        .send({ username: 'me', password: 'wrong password' }),
+    );
+    const codes = (await Promise.all(tries)).map((r) => r.status).sort();
+    expect(codes).toEqual([401, 401, 401, 401, 401, 429, 429]);
+    await http()
+      .post('/api/auth/login')
+      .send({ username: 'me', password: PASSWORD })
+      .expect(429);
   });
 });
