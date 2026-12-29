@@ -46,7 +46,7 @@ Starting prices (2017 to 24 December 2026) load by themselves from `../docs/agen
 
 ## Splits and bonuses
 
-Angel One does not adjust old prices. Add one line to `seed/corporate_actions.csv` (`symbol,ex_date,factor`; a 1:1 bonus or a 1:2 split has factor 2) and restart. The dashboard warns when a stock opens more than 8% lower. After a Nifty 50 change, update `seed/nifty50.csv`, `seed/angel_tokens.csv`, and `seed/index_members.csv`.
+Angel One does not adjust old prices. Add one line to `seed/corporate_actions.csv` (`symbol,ex_date,factor`; a 1:1 bonus or a 1:2 split has factor 2) and restart. The app checks each line at the start and names a wrong one. The dashboard warns when a stock opens more than 8% lower. After a jump of more than 18% it keeps that stock's new prices out, and all bots wait, until the day is on the list. If the price really moved that much, add the day with factor 1. A bot's trade in a stock that left the Nifty 50 closes at its last price. After a Nifty 50 change, update `seed/nifty50.csv`, `seed/angel_tokens.csv`, and `seed/index_members.csv`.
 
 ## Check the code
 
@@ -56,4 +56,4 @@ npm test
 npm run test:e2e
 ```
 
-Tests on real prices need `test-data/adjusted-1d-fixture.json`, a copy of the starting prices. It is not in git, because broker data must not be shared. Without it they are skipped.
+The exact numbers are checked on real prices, in `test-data/adjusted-1d-fixture.json`, a copy of the starting prices. It is not in git, because broker data must not be shared. Without it, those tests are skipped and the others use made-up prices from `tools/sample-prices.mjs`. Set `SAMPLE_PRICES=1` to try that here. GitHub does it on every push, so **run the tests on this PC too before you change the engine**.

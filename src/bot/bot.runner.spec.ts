@@ -1,7 +1,8 @@
+import { BadRequestException } from '@nestjs/common';
 import { appendFileSync, readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import type { LlmClient, LlmResult } from '../ai/llm.client';
-import { describeWithFixture } from '../engine/testing/fixture';
+import { hasFixture } from '../engine/testing/fixture';
 import { dataPath } from '../storage/json-file';
 import { TrainingStore } from '../training/training.store';
 import { testBot, worstFall } from './testing';
@@ -38,33 +39,37 @@ it('the bot has no way to reach the broker', () => {
 });
 
 jest.setTimeout(60_000);
+const withRealPrices = hasFixture ? it : it.skip;
 
-describeWithFixture('BotRunner on real prices', () => {
+describe('BotRunner', () => {
   afterEach(() => jest.restoreAllMocks());
 
-  it('repeats the prototype: 2020 onward, taking every pattern', async () => {
-    const bot = await testBot();
-    const a = bot.account();
-    await bot.runner.runAll();
-    // The prototype leaves out trades that were unfinished at the end of the data.
-    expect(a.trades.filter((t) => t.entryDay <= '2026-11-26')).toHaveLength(
-      501,
-    );
-    expect(a.values.find(([d]) => d === '2026-11-26')![1]).toBeCloseTo(
-      990_894,
-      -1,
-    );
-    expect(worstFall(a.values, a.startCash)).toBeCloseTo(0.288, 3);
-    // Cash plus open trades is always the account value.
-    const open = a.trades.filter((t) => !t.exitDay);
-    const worth = open.reduce(
-      (sum, t) =>
-        sum + t.qty * bot.runner.lastPrice(t.symbol, a.tradedThrough)!,
-      a.cash,
-    );
-    expect(a.values.at(-1)![1]).toBeCloseTo(worth, 4);
-    expect(open.length).toBeLessThanOrEqual(a.maxOpen);
-  });
+  withRealPrices(
+    'repeats the prototype: 2020 onward, taking every pattern',
+    async () => {
+      const bot = await testBot();
+      const a = bot.account();
+      await bot.runner.runAll();
+      // The prototype leaves out trades that were unfinished at the end of the data.
+      expect(a.trades.filter((t) => t.entryDay <= '2026-11-26')).toHaveLength(
+        501,
+      );
+      expect(a.values.find(([d]) => d === '2026-11-26')![1]).toBeCloseTo(
+        990_894,
+        -1,
+      );
+      expect(worstFall(a.values, a.startCash)).toBeCloseTo(0.288, 3);
+      // Cash plus open trades is always the account value.
+      const open = a.trades.filter((t) => !t.exitDay);
+      const worth = open.reduce(
+        (sum, t) =>
+          sum + t.qty * bot.runner.lastPrice(t.symbol, a.tradedThrough)!,
+        a.cash,
+      );
+      expect(a.values.at(-1)![1]).toBeCloseTo(worth, 4);
+      expect(open.length).toBeLessThanOrEqual(a.maxOpen);
+    },
+  );
 
   it('gives the same trades after days offline as when run every day', async () => {
     const bot = await testBot();
@@ -169,6 +174,89 @@ describeWithFixture('BotRunner on real prices', () => {
     expect(
       refusing.training.allDecisions().every((d) => d.action === 'ERROR'),
     ).toBe(true);
+  });
+
+  it('asks a busy AI again by itself, and does not count refused calls', async () => {
+    let isBusy = true;
+    const bot = await testBot(
+      fakeAi(() =>
+        isBusy
+          ? {
+              ok: false,
+              kind: 'UNAVAILABLE',
+              message: 'Rate limit',
+              isRateLimit: true,
+            }
+          : take,
+      ),
+    );
+    const a = bot.account(ai);
+    const timer = jest.spyOn(global, 'setTimeout');
+    await bot.runner.runAll();
+    expect(a).toMatchObject({ note: 'Rate limit', callsUsed: 0 });
+    const [retry, wait] = timer.mock.calls.at(-1)!;
+    expect(wait).toBe(60_000);
+    isBusy = false;
+    retry();
+    await bot.runner.runAll();
+    expect(a.note).toBeNull();
+    expect(a.decidedThrough).toBe(bot.candles.completeThrough);
+    timer.mockRestore();
+  });
+
+  it('waits for the pattern scan before it moves on', async () => {
+    const bot = await testBot();
+    const a = bot.account({ startDay: '2026-06-30' });
+    bot.cases.indexByDay(''); // as at the start of the app
+    await bot.runner.runAll();
+    expect(a.decidedThrough).toBe('2026-06-30');
+    bot.cases.indexByDay();
+    await bot.runner.runAll();
+    expect(a.trades.length).toBeGreaterThan(5);
+  });
+
+  it('closes a trade when its stock leaves the index', async () => {
+    const bot = await testBot();
+    const a = bot.account({ startDay: '2026-06-30' });
+    await bot.runner.runAll();
+    const trade = a.trades.find((t) => !t.exitDay)!;
+    const last = bot.candles.completeThrough!;
+    const price = bot.runner.lastPrice(trade.symbol, last)!;
+    bot.candles.stocks = bot.candles.stocks.filter(
+      (s) => s.symbol !== trade.symbol,
+    );
+    for (const { symbol } of bot.candles.stocks) {
+      const row = bot.candles.lastRow(symbol)!;
+      bot.candles.add(symbol, [['2026-12-28', ...row.slice(1)] as typeof row]);
+    }
+    bot.candles.save();
+    await bot.cases.refresh();
+    await bot.runner.runAll();
+    expect(trade).toMatchObject({ exitDay: '2026-12-28', reason: 'TIMEOUT' });
+    expect(trade.exit).toBeCloseTo(price, 6);
+  });
+
+  it('keeps the app running when a save is refused', async () => {
+    const bot = await testBot();
+    bot.account({ startDay: '2026-11-30' });
+    jest.spyOn(bot.bots, 'save').mockImplementation(() => {
+      throw new Error('EPERM');
+    });
+    await expect(bot.runner.runAll()).resolves.toBeUndefined();
+  });
+
+  it('pauses with a clear message when the saved key cannot be read', async () => {
+    const bot = await testBot();
+    const a = bot.account(ai);
+    jest.spyOn(bot.providers, 'client').mockImplementation(() => {
+      throw new BadRequestException('Enter the key again');
+    });
+    await bot.runner.runAll();
+    expect(a).toMatchObject({
+      isActive: false,
+      note: 'Enter the key again',
+      callsUsed: 0,
+    });
   });
 
   it('stops at the call limit', async () => {

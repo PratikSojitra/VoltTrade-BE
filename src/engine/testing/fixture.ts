@@ -1,13 +1,23 @@
-import { existsSync, readFileSync } from 'fs';
-import { join } from 'path';
+import { execFileSync } from 'child_process';
+import { existsSync, mkdtempSync, readFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join, resolve } from 'path';
 import type { Bars } from '../types';
 
 type Row = [string, number, number, number, number, number];
 const FILE = join(__dirname, '../../../test-data/adjusted-1d-fixture.json');
 
-/** Real prices are not in git. Tests that need them are skipped when the file is missing. */
-export const hasFixture = existsSync(FILE);
+/** Real prices are not in git. Tests that need them are skipped when the file is missing, or with SAMPLE_PRICES=1. */
+export const hasFixture = !process.env.SAMPLE_PRICES && existsSync(FILE);
 export const describeWithFixture = hasFixture ? describe : describe.skip;
+
+/** The real prices, or made-up ones for tests that do not depend on exact numbers. */
+export function priceFile(): string {
+  if (hasFixture) return resolve(FILE);
+  const file = join(mkdtempSync(join(tmpdir(), 'volttrade-')), 'prices.json');
+  execFileSync(process.execPath, ['tools/sample-prices.mjs', file]);
+  return file;
+}
 
 export const rowsToBars = (rows: Row[]): Bars => ({
   day: rows.map((r) => r[0]),

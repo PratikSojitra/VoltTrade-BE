@@ -40,6 +40,20 @@ export const unadjust = (rows: Row[], actions: Action[]): Row[] =>
     return [day, o * f, h * f, l * f, c * f, v / f];
   });
 
+/** So large that a Nifty 50 stock hardly ever moves this much overnight without a split, bonus, or demerger. */
+const HOLD_GAP = 0.18;
+
+/** The index of the first new row that needs the owner's word first, or -1. `last` is the newest saved row. */
+export const firstUnexplained = (
+  last: Row,
+  rows: Row[],
+  hasActionOn: (day: string) => boolean,
+): number =>
+  rows.findIndex(([day, open], i) => {
+    const before = (rows[i - 1] ?? last)[4];
+    return Math.abs(open / before - 1) > HOLD_GAP && !hasActionOn(day);
+  });
+
 /** A stock that opens over 8% lower probably had a split or bonus that is not in the list yet. */
 export const uncoveredGap = (previousClose: number, open: number): boolean =>
   open / previousClose - 1 < -0.08;

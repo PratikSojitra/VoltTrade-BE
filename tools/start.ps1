@@ -11,10 +11,17 @@ function Test-Url($address) {
 function Test-Port($port) {
   [bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
 }
-# True if a source file is newer than the finished build.
-function Test-Stale($folder, $built, $sources) {
-  if (-not (Test-Path (Join-Path $folder $built))) { return $true }
-  $time = (Get-Item (Join-Path $folder $built)).LastWriteTime
+# Builds if a source file is newer than the last build that finished. The marker is written last, so a build that was cut off does not count.
+function Update-Build($folder, $marker, $sources, $message) {
+  $path = Join-Path $folder $marker
+  if (-not (Test-Stale $folder $path $sources)) { return }
+  Write-Host $message
+  Invoke-Npm $folder @('run', 'build')
+  Set-Content $path 'finished'
+}
+function Test-Stale($folder, $path, $sources) {
+  if (-not (Test-Path $path)) { return $true }
+  $time = (Get-Item $path).LastWriteTime
   $paths = $sources | ForEach-Object { Join-Path $folder $_ } | Where-Object { Test-Path $_ }
   [bool](Get-ChildItem $paths -Recurse -File | Where-Object { $_.LastWriteTime -gt $time } | Select-Object -First 1)
 }
@@ -29,8 +36,8 @@ try {
   foreach ($port in 4000, 3100) { if (Test-Port $port) { throw "Another program uses port $port. Close it, then try again." } }
 
   foreach ($folder in $be, $fe) { if (-not (Test-Path (Join-Path $folder 'node_modules'))) { Write-Host "Installing packages in $folder"; Invoke-Npm $folder @('ci') } }
-  if (Test-Stale $be 'dist\main.js' @('src', 'package.json')) { Write-Host 'Preparing the backend'; Invoke-Npm $be @('run', 'build') }
-  if (Test-Stale $fe '.next\BUILD_ID' @('src', 'public', 'package.json', 'next.config.ts')) { Write-Host 'Preparing the pages'; Invoke-Npm $fe @('run', 'build') }
+  Update-Build $be 'dist\volttrade-built' @('src', 'package.json') 'Preparing the backend'
+  Update-Build $fe '.next\volttrade-built' @('src', 'public', 'package.json', 'next.config.ts') 'Preparing the pages'
 
   $processes += Start-Process node -ArgumentList 'dist/main' -WorkingDirectory $be -NoNewWindow -PassThru
   $processes += Start-Process node -ArgumentList 'node_modules/next/dist/bin/next', 'start', '-H', '127.0.0.1', '-p', '3100' -WorkingDirectory $fe -NoNewWindow -PassThru

@@ -29,6 +29,8 @@ export const byStockThenPattern = (a: TrainingCase, b: TrainingCase): number =>
 export class CaseService {
   private readonly log = new Logger(CaseService.name);
   private byDay = new Map<string, TrainingCase[]>();
+  /** All patterns are found up to this day. The bots must not go further. */
+  private readyThrough = '';
 
   constructor(
     private readonly candles: CandleStore,
@@ -36,6 +38,7 @@ export class CaseService {
   ) {}
 
   async refresh(): Promise<{ added: number; finished: number }> {
+    const through = this.candles.completeThrough ?? '';
     const symbols = this.candles.symbols();
     const market = marketDays(symbols.map((s) => this.candles.bars(s)));
     const added: TrainingCase[] = [];
@@ -48,6 +51,8 @@ export class CaseService {
       ] as const) {
         for (const d of detectPatterns(bars, config)) {
           const day = bars.day[d.triggerIndex];
+          // The market numbers need the prices of all stocks, and a saved case never changes.
+          if (day > through) continue;
           const id = `${set}:${symbol}:${d.pattern}:${day}`;
           const known = this.store.cases.get(id);
           if (known?.result) continue;
@@ -66,14 +71,15 @@ export class CaseService {
     }
     this.store.addCases(added);
     this.store.addResults(results);
-    this.indexByDay();
+    this.indexByDay(through);
     this.log.log(
       `Patterns: ${added.length} new, ${results.length} finished, ${this.store.cases.size} in total`,
     );
     return { added: added.length, finished: results.length };
   }
 
-  indexByDay(): void {
+  indexByDay(through = this.candles.completeThrough ?? ''): void {
+    this.readyThrough = through;
     this.byDay = new Map();
     for (const c of this.store.cases.values()) {
       const key = `${c.set}:${c.day}`;
@@ -81,6 +87,13 @@ export class CaseService {
       if (list) list.push(c);
       else this.byDay.set(key, [c]);
     }
+  }
+
+  /** Trading days after `day` whose patterns are known. */
+  daysAfter(day: string): string[] {
+    return this.candles
+      .tradingDaysAfter(day)
+      .filter((d) => d <= this.readyThrough);
   }
 
   /** Patterns that triggered on this day, in symbol order. */

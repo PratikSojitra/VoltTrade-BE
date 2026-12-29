@@ -19,6 +19,8 @@ export interface Stock {
 }
 
 const FILE = 'candles-1d.json';
+/** After this many missing trading days a stock no longer holds the others back. It is probably suspended. */
+const MAX_MISSING_DAYS = 5;
 const START_FILE = '../docs/agent-handoff/data/adjusted-1d-fixture.json';
 
 const csv = (name: string): string[][] =>
@@ -26,7 +28,21 @@ const csv = (name: string): string[][] =>
     .trim()
     .split(/\r?\n/)
     .slice(1)
-    .map((line) => line.split(','));
+    .filter((line) => line.trim())
+    .map((line) => line.split(',').map((cell) => cell.trim()));
+
+/** The owner edits this file by hand, so a mistake must not reach the prices. */
+export function readAction([symbol, exDate, factor]: string[]): Action {
+  const isDay =
+    /^\d{4}-\d{2}-\d{2}$/.test(exDate ?? '') &&
+    !Number.isNaN(Date.parse(exDate));
+  const value = Number(factor || NaN);
+  if (!symbol || !isDay || !(value > 0 && value < Infinity))
+    throw new Error(
+      `seed/corporate_actions.csv has a wrong line: "${[symbol, exDate, factor].join(',')}". Write it as symbol,2027-01-31,2`,
+    );
+  return { exDate, factor: value };
+}
 
 /** Daily candles for the Nifty 50. Later this can read PostgreSQL instead; nothing else has to change. */
 @Injectable()
@@ -49,10 +65,15 @@ export class CandleStore implements OnModuleInit {
       token: tokens.get(c.at(-3)!)!,
       joined: joined.get(c.at(-3)!) ?? '9999-12-31',
     }));
-    for (const [symbol, exDate, factor] of csv('corporate_actions.csv')) {
-      const list = this.actions.get(symbol) ?? [];
-      list.push({ exDate, factor: Number(factor) });
-      this.actions.set(symbol, list);
+    const noToken = this.stocks.find((s) => !s.token);
+    if (noToken)
+      throw new Error(
+        `seed/angel_tokens.csv has no line for ${noToken.symbol}, which is in seed/nifty50.csv`,
+      );
+    for (const line of csv('corporate_actions.csv')) {
+      const list = this.actions.get(line[0]) ?? [];
+      list.push(readAction(line));
+      this.actions.set(line[0], list);
     }
     this.file = readJson(FILE, this.file);
     if (!this.file.completeThrough) this.loadStartFile();
@@ -96,6 +117,11 @@ export class CandleStore implements OnModuleInit {
 
   get completeThrough(): string | null {
     return this.file.completeThrough;
+  }
+
+  /** False for a stock that has left the index: it gets no new prices. */
+  isListed(symbol: string): boolean {
+    return this.stocks.some((s) => s.symbol === symbol);
   }
 
   symbols(): string[] {
@@ -147,8 +173,13 @@ export class CandleStore implements OnModuleInit {
     return this.calendar.findLast((d) => d <= day);
   }
 
+  /** The newest saved row, in the prices of that day. */
+  lastRow(symbol: string): Row | null {
+    return this.file.rows[symbol]?.at(-1) ?? null;
+  }
+
   lastDay(symbol: string): string | null {
-    return this.file.rows[symbol]?.at(-1)?.[0] ?? null;
+    return this.lastRow(symbol)?.[0] ?? null;
   }
 
   add(symbol: string, rows: Row[]): number {
@@ -160,10 +191,25 @@ export class CandleStore implements OnModuleInit {
     return fresh.length;
   }
 
-  /** Call after adding rows. Pass the new complete day only if every stock was updated. */
-  save(completeThrough?: string): void {
-    if (completeThrough) this.file.completeThrough = completeThrough;
-    writeJson(FILE, this.file);
+  /** Call after adding rows. `unfinished` are the stocks that should have more rows than they got. */
+  save(unfinished: ReadonlySet<string> = new Set()): void {
     this.rebuild();
+    this.file.completeThrough = this.lastCommonDay(unfinished);
+    writeJson(FILE, this.file);
+  }
+
+  /** The bots stop at the last day that every stock has, so a late price can never skip a trade. */
+  private lastCommonDay(unfinished: ReadonlySet<string>): string | null {
+    let common = this.calendar.at(-1) ?? null;
+    for (const { symbol } of this.stocks) {
+      const last = this.lastDay(symbol);
+      const missing = this.calendar.filter((d) => d > (last ?? '')).length;
+      if (!unfinished.has(symbol) && (!last || missing >= MAX_MISSING_DAYS))
+        continue;
+      if (!last) return this.file.completeThrough;
+      if (common && last < common) common = last;
+    }
+    const before = this.file.completeThrough;
+    return before && (!common || common < before) ? before : common;
   }
 }

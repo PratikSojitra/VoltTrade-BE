@@ -5,17 +5,22 @@ import { BotRunner } from '../bot/bot.runner';
 import { JournalService } from '../journal/journal.service';
 import { CaseService } from '../training/case.service';
 import { BackupService } from '../storage/backup.service';
-import { uncoveredGap } from './adjustment';
+import { firstUnexplained, uncoveredGap } from './adjustment';
 import { CandleStore } from './candle.store';
 import { addDays, lastCompletedDay } from './ist';
+import type { Row } from './adjustment';
 
 const FIRST_DAY = '2017-01-02';
+/** Angel One itself has a problem when this many stocks in a row fail. */
+const MAX_FAILS_IN_A_ROW = 3;
 
 /** Keeps the app up to date: download new days, find new patterns, then let the bots act. */
 @Injectable()
 export class SyncService implements OnApplicationBootstrap {
   private readonly log = new Logger(SyncService.name);
   private current: Promise<void> | null = null;
+  private again = false;
+  private held: string[] = [];
   progress: string | null = null;
   problem: string | null = null;
   warnings: string[] = [];
@@ -38,13 +43,21 @@ export class SyncService implements OnApplicationBootstrap {
     void this.start();
   }
 
-  /** One update at a time. */
+  /** One update at a time. A request during an update gets one more, because the broker may have been connected since. */
   start(): Promise<void> {
-    this.current ??= this.update().finally(() => {
+    this.again = true;
+    this.current ??= this.loop().finally(() => {
       this.current = null;
       this.progress = null;
     });
     return this.current;
+  }
+
+  private async loop(): Promise<void> {
+    while (this.again) {
+      this.again = false;
+      await this.update();
+    }
   }
 
   private async update(): Promise<void> {
@@ -63,45 +76,71 @@ export class SyncService implements OnApplicationBootstrap {
       return;
     }
     // Not awaited: an AI account can take minutes, and must not block the next download.
-    void this.runner.runAll();
+    // Backed up now, in case the app is closed meanwhile, and again with the bots' new results.
     void this.backup.run();
+    void this.runner.runAll().then(() => this.backup.run());
   }
 
   private async download(): Promise<void> {
     const to = lastCompletedDay();
+    const { stocks } = this.candles;
     const failed: string[] = [];
+    const onHold: string[] = [];
+    let failsInARow = 0;
     this.problem = null;
-    for (const [i, { symbol, token }] of this.candles.stocks.entries()) {
+    this.held = [];
+    for (const [i, { symbol, token }] of stocks.entries()) {
       const last = this.candles.lastDay(symbol);
       const from = last ? addDays(last, 1) : FIRST_DAY;
       if (from > to) continue;
-      this.progress = `Downloading prices: ${i + 1} of ${this.candles.stocks.length}`;
+      this.progress = `Downloading prices: ${i + 1} of ${stocks.length}`;
       try {
-        this.candles.add(
-          symbol,
-          await this.angel.dailyCandles(token, from, to),
-        );
+        const rows = await this.angel.dailyCandles(token, from, to);
+        if (this.addUntilGap(symbol, rows)) onHold.push(symbol);
+        failsInARow = 0;
       } catch (error) {
         failed.push(symbol);
+        failsInARow++;
         this.log.warn(
           `${symbol}: ${error instanceof Error ? error.message : String(error)}`,
         );
-        if (error instanceof BrokerDisconnectedError) break;
+        if (
+          error instanceof BrokerDisconnectedError ||
+          failsInARow === MAX_FAILS_IN_A_ROW
+        ) {
+          failed.push(...stocks.slice(i + 1).map((s) => s.symbol)); // not tried
+          break;
+        }
       }
     }
-    // The bots only move on when every stock has the day, so a gap can never skip a trade.
-    const newest = this.candles.stocks
-      .map((s) => this.candles.lastDay(s.symbol) ?? '')
-      .sort()
-      .at(-1);
-    this.candles.save(failed.length === 0 && newest ? newest : undefined);
+    this.candles.save(new Set([...failed, ...onHold]));
     if (failed.length)
       this.problem = `Prices are missing for ${failed.length} stock(s), such as ${failed[0]}. Try again.`;
   }
 
+  /** Saves the rows before a huge jump and keeps the rest out, or the bots would trade a split as a crash. */
+  private addUntilGap(symbol: string, rows: Row[]): boolean {
+    const last = this.candles.lastRow(symbol);
+    const fresh = rows.filter((r) => !last || r[0] > last[0]);
+    // In a first download the old jumps are history. The scanner skips them.
+    const gap = last
+      ? firstUnexplained(last, fresh, (day) =>
+          this.candles.hasActionOn(symbol, day),
+        )
+      : -1;
+    this.candles.add(symbol, gap < 0 ? fresh : fresh.slice(0, gap));
+    if (gap < 0) return false;
+    const [day, open] = fresh[gap];
+    const change = Math.round(100 * (open / (fresh[gap - 1] ?? last!)[4] - 1));
+    this.held.push(
+      `${symbol} opened ${Math.abs(change)}% ${change < 0 ? 'lower' : 'higher'} on ${day}, so all bots wait at the day before. If this was a split or bonus, add it to seed/corporate_actions.csv. If the price really moved, add the day with factor 1. Then restart the app and update the prices.`,
+    );
+    return true;
+  }
+
   /** A big fall with no split on record would look like a crash to the bots. */
   private checkGaps(): void {
-    this.warnings = [];
+    this.warnings = [...this.held];
     for (const symbol of this.candles.symbols()) {
       const { day, open, close } = this.candles.bars(symbol);
       for (let i = Math.max(1, day.length - 5); i < day.length; i++)

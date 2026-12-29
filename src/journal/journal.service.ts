@@ -30,6 +30,8 @@ export interface JournalTrade extends TradePrices {
   exitDay?: string;
   exit?: number;
   reason?: 'STOP' | 'TARGET' | 'MANUAL';
+  /** What the owner entered, if later prices showed that the plan had closed the trade before. */
+  closedByHand?: { day: string; price: number };
 }
 
 export interface NewTrade {
@@ -89,13 +91,17 @@ export class JournalService {
     return trade;
   }
 
-  /** Closes trades whose stop or target was reached on a new daily candle. */
+  /**
+   * Closes trades whose stop or target was reached on a new daily candle. Also looks at the days before a
+   * trade was closed by hand: prices can arrive late, and the plan comes first.
+   */
   settle(): void {
     for (const trade of this.trades) {
-      if (trade.exitDay) continue;
+      if (trade.exitDay && trade.reason !== 'MANUAL') continue;
       const bars = this.candles.bars(trade.symbol);
       for (let i = 0; i < bars.day.length; i++) {
         if (bars.day[i] <= trade.checkedThrough) continue;
+        if (trade.exitDay && bars.day[i] >= trade.exitDay) break;
         const { scale } = this.today(trade);
         const plan = planOn(trade, bars.day[i]);
         const hit = checkBar(
@@ -108,6 +114,8 @@ export class JournalService {
         );
         trade.checkedThrough = bars.day[i];
         if (!hit) continue;
+        if (trade.exitDay)
+          trade.closedByHand = { day: trade.exitDay, price: trade.exit! };
         trade.exitDay = bars.day[i];
         trade.exit = hit.price * scale;
         trade.reason = hit.reason;

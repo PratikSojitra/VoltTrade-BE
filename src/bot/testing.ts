@@ -1,6 +1,7 @@
 import { cpSync, mkdtempSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { priceFile } from '../engine/testing/fixture';
 import type { LlmClient } from '../ai/llm.client';
 import type { ProvidersService } from '../ai/providers.service';
 import { CandleStore } from '../market/candle.store';
@@ -14,11 +15,13 @@ import { Brains } from './brains';
 /** The scan of 10 years takes seconds, so it runs once and each test gets a copy. */
 let scanned: string | null = null;
 
-/** The real bot on real prices, saving to a temporary folder. */
+const prices = priceFile();
+
+/** The real bot, saving to a temporary folder. */
 export async function testBot(client?: LlmClient) {
   process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'volttrade-'));
   if (scanned) cpSync(scanned, process.env.DATA_DIR, { recursive: true });
-  process.env.START_CANDLES = 'test-data/adjusted-1d-fixture.json';
+  process.env.START_CANDLES = prices;
   const candles = new CandleStore();
   candles.onModuleInit();
   const training = new TrainingStore();
@@ -61,7 +64,7 @@ export async function testBot(client?: LlmClient) {
     bots.add(item);
     return item;
   };
-  return { candles, training, cases, bots, runner, account };
+  return { candles, training, cases, bots, runner, providers, account };
 }
 
 export const worstFall = (

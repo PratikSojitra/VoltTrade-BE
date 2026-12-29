@@ -1,6 +1,7 @@
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { existsSync, mkdtempSync, readdirSync, readFileSync } from 'fs';
+import { hasFixture, priceFile } from '../src/engine/testing/fixture';
+import { mkdtempSync, readdirSync, readFileSync } from 'fs';
 import { createServer, IncomingMessage, Server, ServerResponse } from 'http';
 import type { AddressInfo } from 'net';
 import { tmpdir } from 'os';
@@ -8,16 +9,18 @@ import { join } from 'path';
 import request from 'supertest';
 import { App } from 'supertest/types';
 
-const FIXTURE = 'test-data/adjusted-1d-fixture.json';
 const KEY = 'gemini-secret-key-987';
 const PASSWORD = 'correct horse battery';
 const dir = mkdtempSync(join(tmpdir(), 'volttrade-e2e-'));
 process.env.DATA_DIR = dir;
-process.env.START_CANDLES = FIXTURE;
-delete process.env.ANGEL_API_KEY;
+process.env.START_CANDLES = priceFile();
+// Set, not deleted: a missing setting would be read from the owner's own .env file.
+process.env.ANGEL_API_KEY = '';
+process.env.ANGEL_CLIENT_CODE = '';
+process.env.BACKUP_DIR = join(dir, 'backups');
+process.env.APP_SECRET = '0'.repeat(64);
 
 jest.setTimeout(60_000);
-const withPrices = existsSync(FIXTURE) ? it : it.skip;
 
 describe('VoltTrade API', () => {
   let app: INestApplication<App>;
@@ -196,10 +199,10 @@ describe('VoltTrade API', () => {
         expect(readFileSync(join(dir, file.name), 'utf8')).not.toContain(KEY);
   });
 
-  withPrices('runs an AI account beside a rules-only twin', async () => {
+  it('runs an AI account beside a rules-only twin', async () => {
     await until(async () => {
       const { body } = await get('/status');
-      return body.training.patterns > 6000 && !body.progress;
+      return body.training.patterns > 500 && !body.progress;
     });
     const wanted = {
       name: 'Gemini bot',
@@ -252,7 +255,7 @@ describe('VoltTrade API', () => {
     );
   });
 
-  withPrices('compares AI accounts and writes a review', async () => {
+  it('compares AI accounts and writes a review', async () => {
     await get('/bot/compare').expect(200).expect({});
     await post('/bot/accounts', {
       name: 'Second bot',
@@ -286,7 +289,7 @@ describe('VoltTrade API', () => {
     await post('/reviews', { providerId: 1, model: 'gemini-test' }).expect(422); // no journal trades yet
   });
 
-  withPrices('serves stocks, candles, and the watchlist', async () => {
+  it('serves stocks, candles, and the watchlist', async () => {
     const { body: stocks } = await get('/stocks').expect(200);
     expect(stocks).toHaveLength(50);
     expect(
@@ -315,14 +318,17 @@ describe('VoltTrade API', () => {
     await http().put('/api/watchlist/NOPE').set('Cookie', cookie).expect(404);
   });
 
-  withPrices('lists patterns with their status and shape', async () => {
+  it('lists patterns with their status and shape', async () => {
     const { body: all } = await get('/patterns?limit=2000').expect(200);
-    expect(all.total).toBe(1926);
-    const known = all.patterns.find(
-      (p: { id: string }) => p.id === 'STRICT:RELIANCE:BULL_FLAG:2025-12-19',
+    const realId = 'STRICT:RELIANCE:BULL_FLAG:2025-12-19';
+    const known = all.patterns.find((p: { id: string; pattern: string }) =>
+      hasFixture ? p.id === realId : p.pattern === 'BULL_FLAG',
     );
-    expect(known.level).toBeCloseTo(1559.8, 6);
-    expect(known.stop).toBeCloseTo(1517.6, 6);
+    if (hasFixture) {
+      expect(all.total).toBe(1926);
+      expect(known.level).toBeCloseTo(1559.8, 6);
+      expect(known.stop).toBeCloseTo(1517.6, 6);
+    }
     const { body: open } = await get('/patterns?status=OPEN').expect(200);
     expect(open.total).toBeGreaterThan(0);
     for (const p of open.patterns)
@@ -343,7 +349,7 @@ describe('VoltTrade API', () => {
     await get('/patterns?pattern=HEAD').expect(400);
   });
 
-  withPrices('keeps a journal of own trades', async () => {
+  it('keeps a journal of own trades', async () => {
     const { body: stocks } = await get('/stocks');
     const close = stocks.find(
       (x: { symbol: string }) => x.symbol === 'TCS',
@@ -384,7 +390,7 @@ describe('VoltTrade API', () => {
     });
   });
 
-  withPrices('runs, saves, and deletes a backtest', async () => {
+  it('runs, saves, and deletes a backtest', async () => {
     await post('/backtests', { from: '2025-01-01', to: '2024-01-01' }).expect(
       400,
     );
@@ -396,9 +402,12 @@ describe('VoltTrade API', () => {
       from: '2017-01-01',
       to: '2026-12-31',
     }).expect(201);
-    expect(run).toMatchObject({ found: 854, verdict: 'NO_EDGE' });
-    expect(run.metrics.avgR).toBeCloseTo(-0.049, 2);
-    expect(Math.abs(run.foundInShuffled / 775 - 1)).toBeLessThan(0.1);
+    expect(run.found).toBeGreaterThan(50);
+    if (hasFixture) {
+      expect(run).toMatchObject({ found: 854, verdict: 'NO_EDGE' });
+      expect(run.metrics.avgR).toBeCloseTo(-0.049, 2);
+      expect(Math.abs(run.foundInShuffled / 775 - 1)).toBeLessThan(0.1);
+    }
     const { body: again } = await get(`/backtests/${run.id}`).expect(200);
     expect(again).toEqual(run);
     expect((await get('/backtests')).body[0].trades).toBeUndefined();

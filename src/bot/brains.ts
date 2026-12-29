@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { HttpException, Injectable } from '@nestjs/common';
 import { predict } from '../engine/logistic';
 import { buildInput, FinishedCase, SYSTEM_PROMPT } from '../ai/prompt';
 import { ProvidersService } from '../ai/providers.service';
@@ -85,19 +85,30 @@ export class Brains {
       'STRICT',
     ) as FinishedCase[];
     const input = buildInput(item, finished, this.store.allDecisions());
+    const client = this.clientOf(account);
     account.callsUsed++;
-    const result = await this.providers
-      .client(account.providerId!)
-      .decide(account.model!, SYSTEM_PROMPT, input);
+    const result = await client.decide(account.model!, SYSTEM_PROMPT, input);
     if (result.ok)
       return {
         ...result.decision,
         tokensIn: result.tokensIn,
         tokensOut: result.tokensOut,
       };
+    if (result.isRateLimit) account.callsUsed--;
     if (result.kind === 'CONFIG') throw new BrainStopped(result.message, true);
     if (result.kind === 'UNAVAILABLE')
       throw new BrainStopped(result.message, false);
     return { action: 'ERROR', reason: result.message };
+  }
+
+  private clientOf(account: BotAccount) {
+    try {
+      return this.providers.client(account.providerId!);
+    } catch (error) {
+      // Such as a saved key that cannot be read any more.
+      if (error instanceof HttpException)
+        throw new BrainStopped(error.message, true);
+      throw error;
+    }
   }
 }

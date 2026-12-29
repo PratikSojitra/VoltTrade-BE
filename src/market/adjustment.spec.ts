@@ -1,10 +1,12 @@
 import {
   adjustedBars,
   factorAfter,
+  firstUnexplained,
   Row,
   unadjust,
   uncoveredGap,
 } from './adjustment';
+import { readAction } from './candle.store';
 import { addDays, lastCompletedDay } from './ist';
 
 const actions = [
@@ -29,6 +31,34 @@ describe('splits and bonuses', () => {
     expect(bars.volume).toEqual([20, 20]);
     const back = unadjust([['2024-10-25', 500, 505, 495, 500, 20]], actions);
     expect(back[0]).toEqual(['2024-10-25', 1000, 1010, 990, 1000, 10]);
+  });
+  it('finds the first jump that needs an explanation', () => {
+    const last: Row = ['2027-01-01', 1000, 1010, 990, 1000, 10];
+    const rows: Row[] = [
+      ['2027-01-04', 1001, 1010, 990, 1000, 10],
+      ['2027-01-05', 500, 505, 495, 500, 20],
+      ['2027-01-06', 501, 505, 495, 500, 20],
+    ];
+    expect(firstUnexplained(last, rows, () => false)).toBe(1);
+    expect(firstUnexplained(last, rows, (d) => d === '2027-01-05')).toBe(-1);
+    expect(firstUnexplained(last, rows.slice(1), () => false)).toBe(0);
+    expect(firstUnexplained(last, [], () => false)).toBe(-1);
+  });
+  it('rejects a wrong line in the split list', () => {
+    expect(readAction(['TCS', '2027-01-05', '2'])).toEqual({
+      exDate: '2027-01-05',
+      factor: 2,
+    });
+    for (const line of [
+      ['TCS', '2027-01-05', ''],
+      ['TCS', '2027-01-05', '0'],
+      ['TCS', '2027-01-05', 'two'],
+      ['TCS', '05-01-2027', '2'],
+      ['TCS', '2027-13-05', '2'],
+      ['', '2027-01-05', '2'],
+      ['TCS'],
+    ])
+      expect(() => readAction(line)).toThrow('corporate_actions.csv');
   });
   it('flags a fall that looks like a missing split', () => {
     expect(uncoveredGap(1000, 910)).toBe(true);

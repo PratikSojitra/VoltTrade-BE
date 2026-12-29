@@ -123,12 +123,16 @@ export class ProvidersService {
   }
 
   private connection(id: number): Connection {
-    const { kind, baseUrl, encryptedKey } = this.get(id);
-    return {
-      kind,
-      baseUrl,
-      apiKey: encryptedKey ? decrypt(encryptedKey, appSecret()) : undefined,
-    };
+    const { name, kind, baseUrl, encryptedKey } = this.get(id);
+    if (!encryptedKey) return { kind, baseUrl };
+    const secret = appSecret();
+    try {
+      return { kind, baseUrl, apiKey: decrypt(encryptedKey, secret) };
+    } catch {
+      throw new BadRequestException(
+        `The saved key of ${name} cannot be read, because the app's secret has changed. Use "Change key" in Settings to enter it again.`,
+      );
+    }
   }
 
   private forgetTests(id: number): void {

@@ -10,6 +10,30 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { gunzipSync } from 'zlib';
 import { BackupService } from './backup.service';
+import { readJson, writeJson } from './json-file';
+
+it('lets the bots save while it runs, and copies one moment', async () => {
+  const dir = (process.env.DATA_DIR = mkdtempSync(
+    join(tmpdir(), 'volttrade-'),
+  ));
+  delete process.env.BACKUP_DIR;
+  const before = 'x'.repeat(3_000_000);
+  writeJson('bot-accounts.json', before);
+  const backup = new BackupService();
+  const now = new Date(Date.UTC(2027, 0, 1, 14));
+  const runs = [backup.run(now), backup.run(now)];
+  for (let i = 0; i < 50; i++) {
+    writeJson('bot-accounts.json', i);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  await Promise.all(runs);
+  const copy = join(dir, 'backups/2027-01-01/bot-accounts.json.gz');
+  const saved = JSON.parse(
+    gunzipSync(readFileSync(copy)).toString(),
+  ) as unknown;
+  expect(typeof saved === 'number' || saved === before).toBe(true);
+  expect(readJson('bot-accounts.json', null)).toBe(49);
+});
 
 it('keeps the last 14 days and touches nothing else', async () => {
   const dir = (process.env.DATA_DIR = mkdtempSync(

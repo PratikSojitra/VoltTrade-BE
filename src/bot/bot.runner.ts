@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
 import {
   checkBar,
   COST_PCT,
@@ -15,14 +15,19 @@ import { BotAccount, BotStore, PaperTrade } from './bot.store';
 import { Brains, BrainStopped, CASE_SET } from './brains';
 
 const SAVE_EVERY_DAYS = 20;
+/** A busy AI is asked again after 1 minute, then 2, 4, 8, and every 15. */
+const MAX_RETRY_MINUTES = 15;
 const pause = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /** Plays each account forward one trading day at a time, from stored prices. A late run gives the same trades as a daily one. */
 @Injectable()
-export class BotRunner {
+export class BotRunner implements OnApplicationShutdown {
   private readonly log = new Logger(BotRunner.name);
   private running: Promise<void> | null = null;
   private again = false;
+  private retry: NodeJS.Timeout | null = null;
+  private retryMinutes = 1;
+  private isAiBusy = false;
   busyWith: number | null = null;
 
   constructor(
@@ -36,13 +41,30 @@ export class BotRunner {
   /** Brings every active account up to date. Only one run at a time. */
   runAll(): Promise<void> {
     this.again = true;
+    if (this.retry) clearTimeout(this.retry);
+    this.retry = null;
     this.running ??= this.loop().finally(() => (this.running = null));
     return this.running;
+  }
+
+  onApplicationShutdown(): void {
+    if (this.retry) clearTimeout(this.retry);
+  }
+
+  /** Without this, a bot that hit a limit per minute would wait until the next evening. */
+  private retryLater(): void {
+    this.retry = setTimeout(
+      () => void this.runAll(),
+      this.retryMinutes * 60_000,
+    );
+    this.retry.unref();
+    this.retryMinutes = Math.min(MAX_RETRY_MINUTES, this.retryMinutes * 2);
   }
 
   private async loop(): Promise<void> {
     while (this.again) {
       this.again = false;
+      this.isAiBusy = false;
       // The free brains finish first; an AI can take minutes.
       const accounts = [...this.bots.accounts].sort(
         (a, b) => Number(a.brain === 'AI') - Number(b.brain === 'AI'),
@@ -60,15 +82,24 @@ export class BotRunner {
         }
       }
       this.busyWith = null;
-      this.bots.save();
+      try {
+        this.bots.save();
+      } catch (error) {
+        // Nothing is lost for good: the next run repeats what was not saved.
+        this.log.error(
+          'Could not save the bot accounts',
+          error instanceof Error ? error.stack : String(error),
+        );
+      }
     }
+    if (this.isAiBusy) this.retryLater();
   }
 
   private async run(account: BotAccount): Promise<void> {
     if (!account.isActive) return;
     account.note = null;
     let unsaved = 0;
-    for (const day of this.candles.tradingDaysAfter(account.decidedThrough)) {
+    for (const day of this.cases.daysAfter(account.decidedThrough)) {
       // Paused or deleted meanwhile. A paused account stands still and catches up when it starts again.
       if (!account.isActive || !this.bots.accounts.includes(account)) return;
       if (account.tradedThrough < day) {
@@ -98,7 +129,9 @@ export class BotRunner {
       const bars = this.candles.bars(item.symbol);
       const i = this.candles.indexOf(item.symbol, day);
       if (i === undefined) {
-        waiting.push(order); // not traded that day
+        if (this.candles.isListed(item.symbol))
+          waiting.push(order); // not traded that day
+        else account.outcomes[item.id] = 'Left the Nifty 50';
         continue;
       }
       const base =
@@ -153,21 +186,24 @@ export class BotRunner {
       if (trade.exitDay) continue;
       const bars = this.candles.bars(trade.symbol);
       const i = this.candles.indexOf(trade.symbol, day);
-      if (i === undefined) continue;
+      if (i === undefined && this.candles.isListed(trade.symbol)) continue;
       const now = this.inTodaysPrices(trade);
       const entryIndex = this.candles.indexOf(trade.symbol, trade.entryDay)!;
       const hit: { price: number; reason: ExitReason } | null =
-        checkBar(
-          bars.open[i],
-          bars.high[i],
-          bars.low[i],
-          now.stop,
-          now.target,
-          i === entryIndex,
-        ) ??
-        (i - entryIndex + 1 >= HOLD_BARS
-          ? { price: bars.close[i], reason: 'TIMEOUT' }
-          : null);
+        i === undefined
+          ? // It left the index and gets no more prices, so it could never close.
+            { price: this.lastPrice(trade.symbol, day)!, reason: 'TIMEOUT' }
+          : (checkBar(
+              bars.open[i],
+              bars.high[i],
+              bars.low[i],
+              now.stop,
+              now.target,
+              i === entryIndex,
+            ) ??
+            (i - entryIndex + 1 >= HOLD_BARS
+              ? { price: bars.close[i], reason: 'TIMEOUT' }
+              : null));
       if (!hit) continue;
       const cost = now.qty * now.entry * COST_PCT;
       account.cash += now.qty * hit.price - cost;
@@ -203,11 +239,15 @@ export class BotRunner {
           if (!(error instanceof BrainStopped)) throw error;
           account.note = error.message;
           if (error.pause) account.isActive = false;
+          else this.isAiBusy = true;
           return false;
         }
         if (!this.bots.accounts.includes(account)) return false; // deleted while the AI was thinking
         this.training.addDecision(decision);
-        if (account.brain === 'AI') this.bots.save();
+        if (account.brain === 'AI') {
+          this.retryMinutes = 1; // it answers again
+          this.bots.save();
+        }
       }
       if (decision.action === 'TAKE')
         orders.push({

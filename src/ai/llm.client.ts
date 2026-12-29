@@ -20,6 +20,8 @@ export interface Failure {
   ok: false;
   kind: FailureKind;
   message: string;
+  /** Turned away before the AI did any work, so it does not count as a call. */
+  isRateLimit?: true;
 }
 /** Any answer that follows a schema. */
 export type Reply<T> =
@@ -112,7 +114,10 @@ function httpFailure(status: number | undefined, message: string): Failure {
   if (status === 404)
     return failure('CONFIG', `The model was not found: ${message}`);
   if (status === 429)
-    return failure('UNAVAILABLE', `Rate limit or quota reached: ${message}`);
+    return {
+      ...failure('UNAVAILABLE', `Rate limit or quota reached: ${message}`),
+      isRateLimit: true,
+    };
   if (status === undefined || status >= 500)
     return failure('UNAVAILABLE', `The AI service did not answer: ${message}`);
   return failure('CONFIG', message);

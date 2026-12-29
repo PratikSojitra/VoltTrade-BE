@@ -119,6 +119,32 @@ describe('the journal', () => {
     );
   });
 
+  it('puts the plan first when late prices show it was hit before the trade was closed by hand', () => {
+    const { journal, trade, next } = setup();
+    journal.update(trade.id, { exitPrice: 104 }, noon('2027-01-01'));
+    expect(next('2026-12-30', 100, 101, 99, 100, 10)).toMatchObject({
+      reason: 'MANUAL',
+      exit: 104,
+    });
+    expect(next('2026-12-31', 97, 98, 94, 96, 10)).toMatchObject({
+      reason: 'STOP',
+      exit: 95,
+      exitDay: '2026-12-31',
+    });
+    expect(trade.closedByHand).toEqual({ day: '2027-01-01', price: 104 });
+  });
+
+  it('keeps a manual exit when the plan was hit only on that day or later', () => {
+    const { journal, trade, next } = setup();
+    journal.update(trade.id, { exitPrice: 104 }, noon('2026-12-31'));
+    next('2026-12-30', 100, 101, 99, 100, 10);
+    next('2026-12-31', 97, 98, 90, 96, 10);
+    expect(next('2027-01-01', 90, 91, 88, 90, 10)).toMatchObject({
+      reason: 'MANUAL',
+      exit: 104,
+    });
+  });
+
   it('rejects plans that make no sense', () => {
     const { journal } = setup();
     const add = (changes: object) => () =>
