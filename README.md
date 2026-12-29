@@ -40,7 +40,7 @@ Starting prices (2017 to 24 December 2026) load by themselves from `../docs/agen
 | `angel-session.json` | Today's Angel One session |
 
 - **Backups** are made daily, on this same disk. Set `BACKUP_DIR` in `.env` to use another drive. Keep them private: they include your encrypted keys and the secret that opens them.
-- **Restore** by stopping the app, unpacking the `.gz` files of one day, and putting them back in `data`.
+- **Restore** by stopping the app, unpacking the `.gz` files of one day, and putting them back in `data`, with `backtests` as a folder.
 - **Forgot the password?** Stop the app, delete `owner.json` and `sessions.json`, and start again.
 - Never commit this folder. Git ignores it.
 

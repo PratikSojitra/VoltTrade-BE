@@ -52,7 +52,7 @@ function setup(
     { settle: () => undefined } as unknown as JournalService,
     { run: () => Promise.resolve() } as unknown as BackupService,
   );
-  return { candles, angel, sync, refreshed: () => refreshed };
+  return { candles, angel, sync, cases, refreshed: () => refreshed };
 }
 
 describe('the daily update', () => {
@@ -146,6 +146,16 @@ describe('the daily update', () => {
     await sync.start();
     expect(candles.completeThrough).toBe(LAST);
     expect(sync.problem).toContain('40 stock(s)');
+  });
+
+  it('drops the message of a failed update after one that worked', async () => {
+    const { angel, sync, cases } = setup();
+    angel.isConnected = false;
+    jest.spyOn(cases, 'refresh').mockRejectedValueOnce(new Error('Test'));
+    await sync.start();
+    expect(sync.problem).toContain('stopped with an error');
+    await sync.start();
+    expect(sync.problem).toBeNull();
   });
 
   it('downloads when the broker was connected during an update', async () => {

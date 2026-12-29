@@ -42,6 +42,7 @@ it('keeps the last 14 days and touches nothing else', async () => {
   delete process.env.BACKUP_DIR;
   writeFileSync(join(dir, 'training.jsonl'), 'line 1\n');
   writeFileSync(join(dir, 'candles-1d.json'), '{}');
+  writeJson('backtests/1.json', { id: 1 });
   mkdirSync(join(dir, 'backups/my-own-copy'), { recursive: true });
   const backup = new BackupService();
   for (let i = 1; i <= 16; i++)
@@ -57,5 +58,8 @@ it('keeps the last 14 days and touches nothing else', async () => {
   expect(
     gunzipSync(readFileSync(join(copy, 'training.jsonl.gz'))).toString(),
   ).toBe('line 1\nline 2\n');
+  expect(
+    gunzipSync(readFileSync(join(copy, 'backtests/1.json.gz'))).toString(),
+  ).toBe('{"id":1}');
   expect(existsSync(join(copy, 'candles-1d.json.gz'))).toBe(false);
 });

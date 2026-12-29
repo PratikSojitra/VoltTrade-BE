@@ -18,6 +18,8 @@ const compress = promisify(gzip);
 const KEEP = 14;
 /** Prices can be downloaded again, and the broker session ends at midnight. */
 const SKIP = ['candles-1d.json', 'angel-session.json'];
+/** The data folder itself, and the folder of saved backtests. */
+const FOLDERS = ['.', 'backtests'];
 
 /** One compressed copy of the owner's data a day, for the last 14 days the app ran. */
 @Injectable()
@@ -43,14 +45,17 @@ export class BackupService {
     const finished = join(this.folder, day);
     try {
       rmSync(unfinished, { recursive: true, force: true });
-      mkdirSync(unfinished, { recursive: true });
+      for (const folder of FOLDERS)
+        mkdirSync(join(unfinished, folder), { recursive: true });
       // Read in one go: all files are from the same moment, and none is open while the bots save.
-      const files = readdirSync(dataPath('.'), { withFileTypes: true })
-        .filter(
-          (f) =>
-            f.isFile() && !f.name.endsWith('.tmp') && !SKIP.includes(f.name),
+      const files = FOLDERS.filter((folder) => existsSync(dataPath(folder)))
+        .flatMap((folder) =>
+          readdirSync(dataPath(folder), { withFileTypes: true })
+            .filter((f) => f.isFile() && !f.name.endsWith('.tmp'))
+            .map((f) => join(folder, f.name)),
         )
-        .map(({ name }) => ({ name, content: readFileSync(dataPath(name)) }));
+        .filter((name) => !SKIP.includes(name))
+        .map((name) => ({ name, content: readFileSync(dataPath(name)) }));
       for (const { name, content } of files)
         await writeFile(
           join(unfinished, `${name}.gz`),

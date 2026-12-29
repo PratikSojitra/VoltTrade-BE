@@ -13,7 +13,11 @@ export const describeWithFixture = hasFixture ? describe : describe.skip;
 
 /** The real prices, or made-up ones for tests that do not depend on exact numbers. */
 export function priceFile(): string {
-  if (hasFixture) return resolve(FILE);
+  return hasFixture ? resolve(FILE) : samplePriceFile();
+}
+
+/** Made-up prices of about 3 years. */
+export function samplePriceFile(): string {
   const file = join(mkdtempSync(join(tmpdir(), 'volttrade-')), 'prices.json');
   execFileSync(process.execPath, ['tools/sample-prices.mjs', file]);
   return file;

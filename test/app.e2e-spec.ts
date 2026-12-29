@@ -194,6 +194,12 @@ describe('VoltTrade API', () => {
       .send({ apiKey: KEY })
       .expect(200);
     await get('/ai/providers/1/models').expect(200).expect(['gemini-test']);
+    // With another secret the saved key cannot be read, and the owner is told what to do.
+    const secret = process.env.APP_SECRET;
+    process.env.APP_SECRET = '1'.repeat(64);
+    const unreadable = await get('/ai/providers/1/models').expect(400);
+    process.env.APP_SECRET = secret;
+    expect(unreadable.body.message).toContain('enter it again');
     for (const file of readdirSync(dir, { withFileTypes: true }))
       if (file.isFile())
         expect(readFileSync(join(dir, file.name), 'utf8')).not.toContain(KEY);

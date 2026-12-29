@@ -13,6 +13,7 @@ import type { Row } from './adjustment';
 const FIRST_DAY = '2017-01-02';
 /** Angel One itself has a problem when this many stocks in a row fail. */
 const MAX_FAILS_IN_A_ROW = 3;
+const STOPPED = 'The update stopped with an error. See the backend log.';
 
 /** Keeps the app up to date: download new days, find new patterns, then let the bots act. */
 @Injectable()
@@ -67,8 +68,10 @@ export class SyncService implements OnApplicationBootstrap {
       await this.cases.refresh();
       this.checkGaps();
       this.journal.settle();
+      // It worked this time. A message about missing prices stays: only a download can solve that.
+      if (this.problem === STOPPED) this.problem = null;
     } catch (error) {
-      this.problem = 'The update stopped with an error. See the backend log.';
+      this.problem = STOPPED;
       this.log.error(
         'Update failed',
         error instanceof Error ? error.stack : String(error),
