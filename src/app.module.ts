@@ -18,6 +18,9 @@ import { HealthController } from './health.controller';
 import { JournalController } from './journal/journal.controller';
 import { JournalService } from './journal/journal.service';
 import { CandleStore } from './market/candle.store';
+import { IntradayController } from './market/intraday/intraday.controller';
+import { IntradayService } from './market/intraday/intraday.service';
+import { MarketDb } from './market/intraday/market.db';
 import { StatusController } from './market/status.controller';
 import { StocksController } from './market/stocks.controller';
 import { SyncService } from './market/sync.service';
@@ -49,12 +52,15 @@ import { TrainingStore } from './training/training.store';
     ReviewController,
     TransferController,
     SummaryController,
+    IntradayController,
   ],
   providers: [
     { provide: APP_GUARD, useClass: AuthGuard },
     AuthService,
     AngelClient,
     CandleStore,
+    MarketDb,
+    IntradayService,
     TrainingStore,
     CaseService,
     PatternsService,

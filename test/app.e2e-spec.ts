@@ -399,6 +399,32 @@ describe('VoltTrade API', () => {
     await http().put('/api/watchlist/NOPE').set('Cookie', cookie).expect(404);
   });
 
+  it('serves intraday candles, and says when the broker is needed', async () => {
+    const { body: empty } = await get('/intraday?symbol=M%26M&tf=5m').expect(
+      200,
+    );
+    expect(empty).toMatchObject({ candles: [], from: null, hasOlder: true });
+    const { MarketDb } = jest.requireActual<
+      typeof import('../src/market/intraday/market.db')
+    >('../src/market/intraday/market.db');
+    const start = Date.UTC(2026, 11, 24, 3, 45) / 1000;
+    app.get(MarketDb).save(
+      'M&M',
+      [0, 1, 2, 3].map((i) => [start + i * 300, 10, 12, 9, 11, 5]),
+      ['2026-12-24'],
+    );
+    const { body } = await get('/intraday?symbol=M%26M&tf=15m').expect(200);
+    expect(body.candles.map((c: { time: number }) => c.time)).toEqual([
+      start,
+      start + 900,
+    ]);
+    expect(body.through).toBe('2026-12-24');
+    await get('/intraday?symbol=M%26M&tf=1m').expect(400);
+    await get('/intraday?symbol=NOPE&tf=5m').expect(404);
+    const refused = await post('/intraday/load', { symbol: 'TCS' }).expect(400);
+    expect(refused.body.message).toContain('Connect Angel One');
+  });
+
   it('lists patterns with their status and shape', async () => {
     const { body: all } = await get('/patterns?limit=2000').expect(200);
     const realId = 'STRICT:RELIANCE:BULL_FLAG:2025-12-19';

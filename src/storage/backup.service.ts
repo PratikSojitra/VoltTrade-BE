@@ -17,7 +17,14 @@ import { dataPath } from './json-file';
 const compress = promisify(gzip);
 const KEEP = 14;
 /** Prices can be downloaded again, and the broker session ends at midnight. */
-const SKIP = ['candles-1d.json', 'angel-session.json', 'import-pending.json'];
+const SKIP = [
+  'candles-1d.json',
+  'angel-session.json',
+  'import-pending.json',
+  'market.db',
+  'market.db-wal',
+  'market.db-shm',
+];
 /** The data folder itself, and the folder of saved backtests. */
 const FOLDERS = ['.', 'backtests'];
 

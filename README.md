@@ -36,6 +36,10 @@ Free plans allow only a few calls a minute, and a bot that starts months back ne
 
 A local MCP server lets Claude Desktop, Claude Code, and other MCP clients read VoltTrade. See [docs/MCP_README.md](docs/MCP_README.md).
 
+## Intraday charts
+
+The chart page has buttons for 5 minutes, 15 minutes, and 1 hour. Opening such a chart while Angel One is connected downloads the last 100 days of that stock in one request; "Load older prices" gets 100 more. Only these charts use the candles: the scanner and the bots stay on daily prices. **Not tried with a real Angel One login yet.** The checks to do first are in `docs/agent-handoff/10_DESIGN_NIFTY500_INTRADAY.md`, section 6, of the main repository.
+
 ## The data folder
 
 | File | Content |
@@ -44,6 +48,7 @@ A local MCP server lets Claude Desktop, Claude Code, and other MCP clients read 
 | `bot-accounts.json` | Paper accounts and their trades |
 | `candles-1d.json` | Daily prices as the broker sent them |
 | `ai-providers.json`, `app-secret` | Encrypted AI keys, and the secret that opens them |
+| `market.db` | 5-minute candles for the charts (SQLite). Can be downloaded again, so it is in no backup |
 | `journal.json`, `watchlist.json` | Your own paper trades and stock list |
 | `backtests/`, `reviews.json` | Saved backtests and AI reviews |
 | `backups/` | A compressed copy of these files for each of the last 14 days the app ran, without prices |

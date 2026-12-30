@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { networkInterfaces } from 'os';
 import { addDays, istNow } from '../market/ist';
 import type { Row } from '../market/adjustment';
+import type { IntradayRow } from '../market/intraday/session';
 import { readJson, writeJson } from '../storage/json-file';
 
 const HOST = 'https://apiconnect.angelone.in';
@@ -99,6 +100,33 @@ export class AngelClient {
         rows.push([time.slice(0, 10), open, high, low, close, volume]);
     }
     return rows.sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  }
+
+  /** 5-minute candles, oldest first, as sent: also auctions, and the candle that is still running. At most 100 days. */
+  async intradayCandles(
+    token: string,
+    from: string,
+    to: string,
+  ): Promise<IntradayRow[]> {
+    const reply = await this.candleRequest({
+      exchange: 'NSE',
+      symboltoken: token,
+      interval: 'FIVE_MINUTE',
+      fromdate: `${from} 09:15`,
+      todate: `${to} 15:30`,
+    });
+    return ((reply.data ?? []) as [string, ...number[]][])
+      .map(
+        ([time, open, high, low, close, volume]): IntradayRow => [
+          Date.parse(time) / 1000,
+          open,
+          high,
+          low,
+          close,
+          volume,
+        ],
+      )
+      .sort((a, b) => a[0] - b[0]);
   }
 
   private async candleRequest(body: object): Promise<Reply> {

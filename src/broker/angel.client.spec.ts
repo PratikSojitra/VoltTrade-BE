@@ -87,6 +87,28 @@ describe('AngelClient', () => {
     ]);
     expect(waits.some((ms) => ms > 1500)).toBe(true);
   });
+  it('returns 5-minute candles with their time in one request', async () => {
+    respond(
+      ok([
+        ['2026-12-24T09:20:00+05:30', 2, 2, 2, 2, 5],
+        ['2026-12-24T09:15:00+05:30', 1, 1, 1, 1, 5],
+      ]),
+    );
+    const rows = await client.intradayCandles('7', '2026-12-01', '2026-12-24');
+    const start = Date.UTC(2026, 11, 24, 3, 45) / 1000;
+    expect(rows).toEqual([
+      [start, 1, 1, 1, 1, 5],
+      [start + 300, 2, 2, 2, 2, 5],
+    ]);
+    const [, request] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(request.body as string)).toEqual({
+      exchange: 'NSE',
+      symboltoken: '7',
+      interval: 'FIVE_MINUTE',
+      fromdate: '2026-12-01 09:15',
+      todate: '2026-12-24 15:30',
+    });
+  });
   it('treats an error with HTTP 200 as an error', async () => {
     respond(
       reply({
