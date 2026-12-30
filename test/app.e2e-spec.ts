@@ -19,6 +19,7 @@ process.env.ANGEL_API_KEY = '';
 process.env.ANGEL_CLIENT_CODE = '';
 process.env.BACKUP_DIR = join(dir, 'backups');
 process.env.APP_SECRET = '0'.repeat(64);
+process.env.AI_CALL_DELAY_MS = '';
 
 jest.setTimeout(60_000);
 
@@ -293,6 +294,44 @@ describe('VoltTrade API', () => {
     });
     expect((await get(`/reviews?accountId=${bot}`)).body).toEqual([review]);
     await post('/reviews', { providerId: 1, model: 'gemini-test' }).expect(422); // no journal trades yet
+  });
+
+  it('shows the pattern an AI bot stopped at, until its limit is raised', async () => {
+    const { body: bot } = await post('/bot/accounts', {
+      name: 'Limited bot',
+      brain: 'AI',
+      providerId: 1,
+      model: 'gemini-test',
+      startDay: '2026-09-30',
+      maxCalls: 1,
+    }).expect(201);
+    const detail = async () => (await get(`/bot/accounts/${bot.id}`)).body;
+    await until(async () => !(await detail()).isActive);
+    const stopped = await detail();
+    expect(stopped.blockedBy).toBe('CALL_LIMIT_REACHED');
+    expect(stopped.decisions).toHaveLength(2);
+    expect(stopped.decisions[0]).toMatchObject({
+      action: 'CALL_LIMIT_REACHED',
+      reason: stopped.note,
+      outcome: 'Not asked yet',
+      resultR: null,
+    });
+    expect(stopped.choices.errors).toBe(0);
+    await http()
+      .patch(`/api/bot/accounts/${bot.id}`)
+      .set('Cookie', cookie)
+      .send({ maxCalls: 300, isActive: true })
+      .expect(200);
+    await until(async () => (await detail()).daysLeft === 0);
+    const finished = await detail();
+    expect(finished.blockedBy).toBeNull();
+    expect(
+      finished.decisions.map((d: { action: string }) => d.action),
+    ).not.toContain('CALL_LIMIT_REACHED');
+    await http()
+      .delete(`/api/bot/accounts/${bot.id}`)
+      .set('Cookie', cookie)
+      .expect(204);
   });
 
   it('serves stocks, candles, and the watchlist', async () => {

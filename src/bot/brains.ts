@@ -1,4 +1,4 @@
-import { HttpException, Injectable } from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { predict } from '../engine/logistic';
 import { buildInput, FinishedCase, SYSTEM_PROMPT } from '../ai/prompt';
 import { ProvidersService } from '../ai/providers.service';
@@ -14,7 +14,7 @@ import {
   TrainingCase,
   TrainingStore,
 } from '../training/training.store';
-import type { BotAccount, BrainName } from './bot.store';
+import type { BlockedStatus, BotAccount, BrainName } from './bot.store';
 
 export interface Answer {
   action: Action;
@@ -29,6 +29,7 @@ export class BrainStopped extends Error {
   constructor(
     message: string,
     readonly pause: boolean,
+    readonly status: BlockedStatus = 'ERROR',
   ) {
     super(message);
   }
@@ -41,13 +42,44 @@ export const CASE_SET: Record<BrainName, CaseSet> = {
   TRAINED: 'LOOSE',
 };
 
+/** A typing mistake must not stop the bots for days. */
+const MAX_DELAY_MS = 600_000;
+
+/** Free AI plans allow only a few calls a minute. Read each time, so tests can change it. */
+const callDelay = (): number => {
+  const ms = Number(process.env.AI_CALL_DELAY_MS || 0);
+  return ms > 0 ? Math.min(ms, MAX_DELAY_MS) : 0;
+};
+
 @Injectable()
 export class Brains {
+  private readonly log = new Logger(Brains.name);
+  /** When the last call to each provider ended. */
+  private readonly lastCalls = new Map<number, number>();
+  /** Replaced in tests. */
+  wait: (ms: number) => Promise<unknown> = (ms) =>
+    new Promise((resolve) => setTimeout(resolve, ms).unref());
+
   constructor(
     private readonly store: TrainingStore,
     private readonly models: ModelService,
     private readonly providers: ProvidersService,
-  ) {}
+  ) {
+    const delay = process.env.AI_CALL_DELAY_MS;
+    if (delay && !(Number(delay) >= 0))
+      this.log.warn(
+        'AI_CALL_DELAY_MS is not a number of milliseconds, so there is no delay',
+      );
+  }
+
+  /** Keeps AI_CALL_DELAY_MS between two calls to the same provider. */
+  async waitForTurn(account: BotAccount): Promise<void> {
+    if (account.brain !== 'AI' || account.callsUsed >= account.maxCalls) return;
+    const last = this.lastCalls.get(account.providerId!);
+    if (last === undefined) return;
+    const ms = last + callDelay() - Date.now();
+    if (ms > 0) await this.wait(ms);
+  }
 
   async decide(account: BotAccount, item: TrainingCase): Promise<Answer> {
     if (account.brain === 'RULES')
@@ -79,6 +111,7 @@ export class Brains {
       throw new BrainStopped(
         `Reached the limit of ${account.maxCalls} AI calls for this account`,
         true,
+        'CALL_LIMIT_REACHED',
       );
     const finished = this.store.finishedBy(
       item.day,
@@ -87,7 +120,9 @@ export class Brains {
     const input = buildInput(item, finished, this.store.allDecisions());
     const client = this.clientOf(account);
     account.callsUsed++;
-    const result = await client.decide(account.model!, SYSTEM_PROMPT, input);
+    const result = await client
+      .decide(account.model!, SYSTEM_PROMPT, input)
+      .finally(() => this.lastCalls.set(account.providerId!, Date.now()));
     if (result.ok)
       return {
         ...result.decision,
@@ -97,7 +132,15 @@ export class Brains {
     if (result.isRateLimit) account.callsUsed--;
     if (result.kind === 'CONFIG') throw new BrainStopped(result.message, true);
     if (result.kind === 'UNAVAILABLE')
-      throw new BrainStopped(result.message, false);
+      throw new BrainStopped(
+        result.message,
+        false,
+        result.isDailyLimit
+          ? 'DAILY_CAP_REACHED'
+          : result.isRateLimit
+            ? 'RATE_LIMITED'
+            : 'ERROR',
+      );
     return { action: 'ERROR', reason: result.message };
   }
 

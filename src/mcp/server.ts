@@ -1,0 +1,202 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+import { PATTERNS } from '../engine/types';
+import type { Params, VoltTradeApi } from './api';
+
+/** The most the backend returns at once. More than all daily candles since 2017. */
+const ALL_CANDLES = 5000;
+const READ_ONLY = { readOnlyHint: true, openWorldHint: false };
+
+const symbol = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .min(1)
+  .max(30)
+  .describe('NSE symbol, such as RELIANCE, M&M or BAJAJ-AUTO');
+const tf = z
+  .enum(['1d'])
+  .optional()
+  .describe('Only daily data exists, so only 1d');
+
+/** Four decimals are enough, and a chat pays for every digit. */
+const shorten = (_key: string, value: unknown): unknown =>
+  typeof value === 'number' ? Number(value.toFixed(4)) : value;
+
+const text = (value: unknown) => ({
+  content: [
+    {
+      type: 'text' as const,
+      text: typeof value === 'string' ? value : JSON.stringify(value, shorten),
+    },
+  ],
+});
+
+/** Lets an AI chat read VoltTrade. An error thrown in a tool reaches the chat as its message. */
+export function createMcpServer(api: VoltTradeApi): McpServer {
+  const server = new McpServer(
+    { name: 'volttrade-mcp', version: '1.0.0' },
+    {
+      instructions:
+        'Reads VoltTrade, a paper-trading app for Nifty 50 stocks on daily candles. Fake money only: no tool can place an order or change anything. In past tests the patterns alone had no edge, so compare every bot with its rules-only twin and with holding the index stocks. A match score says how well a shape fits; it is not a chance of profit. R is profit divided by the money risked.',
+    },
+  );
+  const plain = (name: string, path: string, description: string) =>
+    server.registerTool(
+      name,
+      { description, annotations: READ_ONLY },
+      async () => text(await api.get(path)),
+    );
+
+  plain(
+    'get_status',
+    '/status',
+    'State of the app: the last day with prices, broker connection, problems, warnings, and the size of the training data.',
+  );
+  plain(
+    'get_stocks',
+    '/stocks',
+    'The Nifty 50 stocks with their latest daily close and its change.',
+  );
+  plain(
+    'get_bot_accounts',
+    '/bot/accounts',
+    'All paper bots side by side (RULES, TRAINED, and AI): value, return, worst fall, closed trades, the return of holding the index stocks, and what stopped a waiting AI bot (blockedBy).',
+  );
+  plain(
+    'get_journal',
+    '/journal',
+    "The owner's own paper trades with notes, a summary, and a comparison with the bots.",
+  );
+  plain(
+    'get_backtests',
+    '/backtests',
+    'Saved backtests, each next to random entries and shuffled prices.',
+  );
+
+  server.registerTool(
+    'get_bot_compare',
+    {
+      description:
+        'The AI bots compared on only those patterns that all of them judged.',
+      annotations: READ_ONLY,
+    },
+    async () =>
+      text(
+        (await api.get('/bot/compare')) ??
+          'Nothing to compare yet: at least two AI bots with decisions are needed.',
+      ),
+  );
+
+  server.registerTool(
+    'get_candles',
+    {
+      description:
+        'Daily candles of one stock, oldest first, adjusted for splits and bonuses.',
+      inputSchema: {
+        symbol,
+        tf,
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(ALL_CANDLES)
+          .default(100)
+          .describe('How many candles, counted back from the newest'),
+        before: z.iso
+          .date()
+          .optional()
+          .describe('Only candles before this day, as YYYY-MM-DD'),
+      },
+      annotations: READ_ONLY,
+    },
+    async ({ symbol, limit, before }) => {
+      if (!before) return text(await api.get('/candles', { symbol, limit }));
+      const all = (await api.get('/candles', {
+        symbol,
+        limit: ALL_CANDLES,
+      })) as { candles: { day: string }[] };
+      const earlier = all.candles.filter((c) => c.day < before);
+      return text({ ...all, candles: earlier.slice(-limit) });
+    },
+  );
+
+  server.registerTool(
+    'get_active_patterns',
+    {
+      description:
+        'Chart patterns, newest first, with breakout level, stop, target, and what happened since. Shows patterns that are still open unless another status is given.',
+      inputSchema: {
+        symbol: symbol.optional(),
+        pattern: z.enum(PATTERNS).optional(),
+        tf,
+        status: z
+          .enum([
+            'OPEN',
+            'WAITING',
+            'ACTIVE',
+            'TARGET',
+            'STOP',
+            'TIMEOUT',
+            'NOT_ENTERED',
+            'ALL',
+          ])
+          .default('OPEN')
+          .describe('OPEN means waiting for its entry, or active'),
+        minScore: z.number().min(0).max(100).optional(),
+        limit: z.number().int().min(1).max(2000).default(50),
+      },
+      annotations: READ_ONLY,
+    },
+    async ({ symbol, pattern, status, minScore, limit }) =>
+      text(
+        await findPatterns(api, {
+          symbol,
+          pattern,
+          status: status === 'ALL' ? undefined : status,
+          minScore,
+          limit,
+        }),
+      ),
+  );
+
+  server.registerTool(
+    'get_pattern_shape',
+    {
+      description:
+        'One pattern with the days and prices of the points that make up its shape. Give the id from get_active_patterns, or a symbol for its newest pattern.',
+      inputSchema: {
+        id: z.string().min(1).max(100).optional(),
+        symbol: symbol.optional(),
+      },
+      annotations: READ_ONLY,
+    },
+    async ({ id, symbol }) => {
+      if (!id && !symbol) throw new Error('Give an id or a symbol');
+      const wanted = id ?? (await newestPattern(api, symbol!));
+      return text(await api.get('/patterns/shape', { id: wanted }));
+    },
+  );
+
+  return server;
+}
+
+/** The backend answers "none" for a stock it does not know. A chat would tell the owner that there are no patterns. */
+async function findPatterns(api: VoltTradeApi, params: Params) {
+  const found = (await api.get('/patterns', params)) as {
+    total: number;
+    patterns: { id: string }[];
+  };
+  if (params.symbol && found.total === 0)
+    await api.get('/candles', { symbol: params.symbol, limit: 1 }); // fails if unknown
+  return found;
+}
+
+async function newestPattern(
+  api: VoltTradeApi,
+  symbol: string,
+): Promise<string> {
+  const { patterns } = await findPatterns(api, { symbol, limit: 1 });
+  if (!patterns.length) throw new Error(`No pattern was found for ${symbol}`);
+  return patterns[0].id;
+}

@@ -131,6 +131,26 @@ describe('AI answers', () => {
       'json_object',
     ]);
   });
+  it('remembers that a model does not support the schema', async () => {
+    const client = () =>
+      createClient({ kind: 'OPENAI_COMPATIBLE', baseUrl: url, apiKey: KEY });
+    replies = [
+      { status: 400, body: { error: { message: 'no response_format' } } },
+      { body: chat(good) },
+    ];
+    await client().decide('plain-model', 's', {});
+    // The bots make a new client for every pattern. A second request each time would use up a free limit twice as fast.
+    expect((await client().decide('plain-model', 's', {})).ok).toBe(true);
+    await client().decide('other-model', 's', {});
+    expect(
+      requests.map((r) => [r.body.model, r.body.response_format.type]),
+    ).toEqual([
+      ['plain-model', 'json_schema'],
+      ['plain-model', 'json_object'],
+      ['plain-model', 'json_object'],
+      ['other-model', 'json_schema'],
+    ]);
+  });
   it.each<[string, { status?: number; body: unknown }, string]>([
     [
       'a bad key',
@@ -178,6 +198,57 @@ describe('AI answers', () => {
     const result = await ask(reply);
     expect(result).toMatchObject({ ok: false, kind });
     expect(JSON.stringify(result)).not.toContain(KEY);
+  });
+  it.each<[string, unknown]>([
+    [
+      'its message',
+      { error: { message: 'Limit reached on requests per day (RPD)' } },
+    ],
+    [
+      // Gemini wraps its error in a list, and names the quota only in the details.
+      "Gemini's details",
+      [
+        {
+          error: {
+            code: 429,
+            message: 'You exceeded your current quota.',
+            details: [
+              {
+                violations: [
+                  { quotaId: 'GenerateRequestsPerDayPerProjectPerModel' },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    ],
+  ])('knows a daily limit from %s', async (_name, body) => {
+    const result = await ask({ status: 429, body });
+    expect(result).toMatchObject({
+      kind: 'UNAVAILABLE',
+      isRateLimit: true,
+      isDailyLimit: true,
+    });
+    expect(!result.ok && result.message).toMatch(/daily limit.*(RPD|quota)/i);
+  });
+  it('does not call a limit per minute a daily one', async () => {
+    const result = await ask({
+      status: 429,
+      body: [
+        {
+          error: {
+            message: 'Quota exceeded',
+            details: [{ quotaId: 'GenerateRequestsPerMinutePerProject' }],
+          },
+        },
+      ],
+    });
+    expect(result).toMatchObject({
+      isRateLimit: true,
+      message: expect.stringContaining('Quota exceeded'),
+    });
+    expect(result).not.toHaveProperty('isDailyLimit');
   });
   it('reports a service that is not running', async () => {
     const client = createClient({

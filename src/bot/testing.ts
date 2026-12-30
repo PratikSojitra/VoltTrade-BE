@@ -22,6 +22,7 @@ export async function testBot(client?: LlmClient) {
   process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'volttrade-'));
   if (scanned) cpSync(scanned, process.env.DATA_DIR, { recursive: true });
   process.env.START_CANDLES = prices;
+  process.env.AI_CALL_DELAY_MS = '';
   const candles = new CandleStore();
   candles.onModuleInit();
   const training = new TrainingStore();
@@ -64,7 +65,16 @@ export async function testBot(client?: LlmClient) {
     bots.add(item);
     return item;
   };
-  return { candles, training, cases, bots, runner, providers, account };
+  return {
+    candles,
+    training,
+    cases,
+    bots,
+    brains,
+    runner,
+    providers,
+    account,
+  };
 }
 
 export const worstFall = (

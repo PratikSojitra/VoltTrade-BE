@@ -269,6 +269,159 @@ describe('BotRunner', () => {
     expect(a.note).toContain('limit of 4');
   });
 
+  it('says which limit stopped it, and forgets that when it can go on', async () => {
+    const limit = {
+      ok: false,
+      kind: 'UNAVAILABLE',
+      message: 'Limit',
+      isRateLimit: true,
+    } as const;
+    let answer: LlmResult = limit;
+    const client = fakeAi(() => answer);
+    const bot = await testBot(client);
+    const a = bot.account({ ...ai, maxCalls: 2 });
+    const first = bot.cases
+      .daysAfter(ai.startDay)
+      .flatMap((day) => bot.cases.on(day, 'STRICT'));
+    const stoppedAt = (n: number, status: string) =>
+      expect(a.blocked).toEqual({ caseId: first[n].id, status });
+
+    await bot.runner.runAll();
+    stoppedAt(0, 'RATE_LIMITED');
+    answer = { ...limit, isDailyLimit: true };
+    await bot.runner.runAll();
+    stoppedAt(0, 'DAILY_CAP_REACHED');
+    answer = { ok: false, kind: 'UNAVAILABLE', message: 'Offline' };
+    await bot.runner.runAll();
+    stoppedAt(0, 'ERROR');
+    expect(a.callsUsed).toBe(1);
+    answer = take;
+    await bot.runner.runAll();
+    stoppedAt(1, 'CALL_LIMIT_REACHED');
+    // A limit is no decision. Saved as one, the pattern would never be asked about again.
+    expect(bot.training.allDecisions()).toHaveLength(1);
+
+    Object.assign(a, { maxCalls: 300, isActive: true });
+    await bot.runner.runAll();
+    expect(a.blocked).toBeNull();
+    expect(bot.training.allDecisions()).toHaveLength(first.length);
+    expect(bot.training.allDecisions().every((d) => d.action === 'TAKE')).toBe(
+      true,
+    );
+  });
+
+  it('stays paused without a message when it was paused during a refused call', async () => {
+    const bot = await testBot(
+      fakeAi(() => {
+        a.isActive = false;
+        return {
+          ok: false,
+          kind: 'UNAVAILABLE',
+          message: 'Limit',
+          isRateLimit: true,
+        };
+      }),
+    );
+    const a = bot.account(ai);
+    await bot.runner.runAll();
+    expect(a).toMatchObject({ note: null, blocked: null, callsUsed: 0 });
+  });
+
+  it('does not let a slow AI hold up the bots without one', async () => {
+    let answer = (): void => undefined;
+    const slow = new Promise<void>((resolve) => (answer = resolve));
+    const client = fakeAi(() => take);
+    const decide = client.decide.bind(client);
+    client.decide = (...args) => slow.then(() => decide(...args));
+    const bot = await testBot(client);
+    const a = bot.account(ai);
+    const run = bot.runner.runAll();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(bot.runner.isBusyWith(a.id)).toBe(true);
+    // Added while the AI is thinking.
+    const rules = bot.account({ startDay: ai.startDay });
+    void bot.runner.runAll();
+    const end = Date.now() + 10_000;
+    while (rules.decidedThrough !== bot.candles.completeThrough) {
+      if (Date.now() > end) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const wasWaiting = a.decidedThrough !== bot.candles.completeThrough;
+    answer();
+    await run;
+    expect(rules.decidedThrough).toBe(bot.candles.completeThrough);
+    expect(wasWaiting).toBe(true);
+    expect(a.decidedThrough).toBe(bot.candles.completeThrough);
+    expect(bot.runner.isBusyWith(a.id)).toBe(false);
+  });
+
+  describe('AI_CALL_DELAY_MS', () => {
+    const waits = (bot: Awaited<ReturnType<typeof testBot>>) => {
+      const list: number[] = [];
+      bot.brains.wait = (ms) => {
+        list.push(ms);
+        return Promise.resolve();
+      };
+      return list;
+    };
+
+    it.each(['', '0', '-5', '6s'])('does not wait with "%s"', async (value) => {
+      const bot = await testBot(fakeAi(() => take));
+      process.env.AI_CALL_DELAY_MS = value;
+      const list = waits(bot);
+      bot.account(ai);
+      await bot.runner.runAll();
+      expect(list).toEqual([]);
+    });
+
+    it('waits before every call but the first, also between two bots of one provider', async () => {
+      const client = fakeAi(() => take);
+      const bot = await testBot(client);
+      process.env.AI_CALL_DELAY_MS = '60000';
+      const list = waits(bot);
+      bot.account({ ...ai, startDay: '2026-11-30' });
+      bot.account({ ...ai, startDay: '2026-11-30' });
+      await bot.runner.runAll();
+      expect(client.calls).toBeGreaterThan(2);
+      expect(list).toHaveLength(client.calls - 1);
+      for (const ms of list) {
+        expect(ms).toBeGreaterThan(50_000);
+        expect(ms).toBeLessThanOrEqual(60_000);
+      }
+    });
+
+    it('does not make one provider wait for another', async () => {
+      const client = fakeAi(() => take);
+      const bot = await testBot(client);
+      process.env.AI_CALL_DELAY_MS = '60000';
+      const list = waits(bot);
+      bot.account({ ...ai, startDay: '2026-11-30' });
+      bot.account({ ...ai, startDay: '2026-11-30', providerId: 2 });
+      await bot.runner.runAll();
+      expect(list).toHaveLength(client.calls - 2);
+    });
+
+    it('does not call the AI for a bot that was paused or deleted meanwhile', async () => {
+      const client = fakeAi(() => take);
+      const bot = await testBot(client);
+      process.env.AI_CALL_DELAY_MS = '60000';
+      const a = bot.account(ai);
+      bot.brains.wait = () => {
+        a.isActive = false;
+        return Promise.resolve();
+      };
+      await bot.runner.runAll();
+      expect(client.calls).toBe(1);
+      a.isActive = true;
+      bot.brains.wait = () => {
+        bot.bots.remove(a.id);
+        return Promise.resolve();
+      };
+      await bot.runner.runAll();
+      expect(client.calls).toBe(1);
+    });
+  });
+
   it('survives a training file cut short by a crash', async () => {
     const bot = await testBot();
     const file = dataPath('training.jsonl');

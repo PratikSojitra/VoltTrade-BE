@@ -5,6 +5,18 @@ import type { ModelState } from '../training/model.service';
 
 export type BrainName = 'RULES' | 'TRAINED' | 'AI';
 
+/**
+ * Why an AI bot stands still at a pattern it has not judged yet. This is not a decision, so it is not in the
+ * training file, and the AI is asked about the pattern again.
+ * ERROR: the service is offline, or the key or model is wrong. RATE_LIMITED: too many calls for now.
+ * DAILY_CAP_REACHED: the provider's limit for the day. CALL_LIMIT_REACHED: the owner's limit for this bot.
+ */
+export type BlockedStatus =
+  | 'ERROR'
+  | 'RATE_LIMITED'
+  | 'DAILY_CAP_REACHED'
+  | 'CALL_LIMIT_REACHED';
+
 /** Prices and quantity are in the money of the entry day. `factor` lets later splits be applied. */
 export interface PaperTrade {
   caseId: string;
@@ -42,6 +54,8 @@ export interface BotAccount {
   liveFrom: string;
   isActive: boolean;
   note: string | null;
+  /** The pattern an AI account waits at. Missing in accounts from before this existed. */
+  blocked?: { caseId: string; status: BlockedStatus } | null;
   cash: number;
   /** Trades opened and closed through this day. */
   tradedThrough: string;

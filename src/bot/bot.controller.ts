@@ -158,6 +158,7 @@ export class BotController {
     if (body.isActive !== undefined) {
       account.isActive = body.isActive;
       account.note = null;
+      account.blocked = null;
     }
     this.bots.save();
     if (account.isActive) void this.runner.runAll();
@@ -216,8 +217,9 @@ export class BotController {
     };
   }
 
+  /** The newest decisions. The pattern a stopped AI bot waits at comes first, with the reason in place of a decision. */
   private decisions(account: BotAccount) {
-    return this.training
+    const made = this.training
       .allDecisions()
       .filter((d) => d.accountId === account.id)
       .map((d) => ({ d, c: this.training.cases.get(d.caseId) }))
@@ -239,6 +241,22 @@ export class BotController {
             ? c!.result.r
             : null,
       }));
+    const waiting = this.training.cases.get(account.blocked?.caseId ?? '');
+    if (!waiting) return made;
+    return [
+      {
+        caseId: waiting.id,
+        day: waiting.day,
+        symbol: waiting.symbol,
+        pattern: waiting.pattern,
+        action: account.blocked!.status,
+        confidence: null,
+        reason: account.note ?? '',
+        outcome: 'Not asked yet',
+        resultR: null,
+      },
+      ...made,
+    ];
   }
 
   /** Average result of the patterns the account took and skipped: does the brain choose well? */
@@ -310,8 +328,9 @@ export class BotController {
       upTo: a.tradedThrough,
       daysLeft: this.candles.tradingDaysAfter(a.decidedThrough).length,
       isActive: a.isActive,
-      isRunning: this.runner.busyWith === a.id,
+      isRunning: this.runner.isBusyWith(a.id),
       note: a.note,
+      blockedBy: a.blocked?.status ?? null,
       callsUsed: a.callsUsed,
       maxCalls: a.maxCalls,
       value,

@@ -25,6 +25,17 @@ Starting prices (2017 to 24 December 2026) load by themselves from `../docs/agen
 3. Copy `.env.example` to `.env`, fill in `ANGEL_API_KEY`, `ANGEL_CLIENT_CODE`, and `ANGEL_PUBLIC_IP`, and restart.
 4. After 6 PM, open the dashboard and enter your PIN and 6-digit code. This is needed once a day. Days you miss are downloaded next time.
 
+## Free AI plans
+
+Free plans allow only a few calls a minute, and a bot that starts months back needs hundreds. Set `AI_CALL_DELAY_MS` in `.env` and restart: for example `7000` for 10 calls a minute, or `13000` for 5. Expect it to take a while: 200 patterns at 13 seconds are about 45 minutes. When a bot has to stop, the first row in its Decisions says which limit it was. After a provider's limit it goes on by itself. Only the bots wait; Test in Settings and AI reviews do not.
+
+- AI bots run one after another. Bots without AI do not wait for them.
+- If a bot still hits the limit, choose a higher number. A refused call is sent once more by itself, and that can count too.
+
+## Read VoltTrade from an AI chat
+
+A local MCP server lets Claude Desktop, Claude Code, and other MCP clients read VoltTrade. See [docs/MCP_README.md](docs/MCP_README.md).
+
 ## The data folder
 
 | File | Content |

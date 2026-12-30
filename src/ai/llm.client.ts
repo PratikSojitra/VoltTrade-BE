@@ -22,6 +22,8 @@ export interface Failure {
   message: string;
   /** Turned away before the AI did any work, so it does not count as a call. */
   isRateLimit?: true;
+  /** The limit is one per day, so the next minutes will not help. */
+  isDailyLimit?: true;
 }
 /** Any answer that follows a schema. */
 export type Reply<T> =
@@ -103,7 +105,15 @@ export function checkDecision({
 export const clean = (message: string, apiKey?: string): string =>
   (apiKey ? message.replaceAll(apiKey, '[key]') : message).slice(0, 300);
 
-function httpFailure(status: number | undefined, message: string): Failure {
+/** Such as "requests per day (RPD)", or "GenerateRequestsPerDay" in Gemini's details. */
+const DAILY_LIMIT = /per.?day|daily|\b[RT]PD\b/i;
+
+/** `details` is the whole error: the message alone may not say which limit it was. */
+function httpFailure(
+  status: number | undefined,
+  message: string,
+  details: unknown,
+): Failure {
   // Gemini answers 400, not 401, for a bad key.
   if (
     status === 401 ||
@@ -113,15 +123,24 @@ function httpFailure(status: number | undefined, message: string): Failure {
     return failure('CONFIG', `The API key was rejected: ${message}`);
   if (status === 404)
     return failure('CONFIG', `The model was not found: ${message}`);
-  if (status === 429)
+  if (status === 429) {
+    const isDaily = DAILY_LIMIT.test(message + JSON.stringify(details ?? ''));
     return {
-      ...failure('UNAVAILABLE', `Rate limit or quota reached: ${message}`),
+      ...failure(
+        'UNAVAILABLE',
+        `${isDaily ? 'Daily limit' : 'Rate limit or quota'} reached: ${message}`,
+      ),
       isRateLimit: true,
+      ...(isDaily && { isDailyLimit: true }),
     };
+  }
   if (status === undefined || status >= 500)
     return failure('UNAVAILABLE', `The AI service did not answer: ${message}`);
   return failure('CONFIG', message);
 }
+
+/** Models that answered only without a schema, as "address|model", since the app started. */
+const withoutSchema = new Set<string>();
 
 class OpenAiCompatibleClient extends LlmClient {
   private readonly client: OpenAI;
@@ -150,15 +169,19 @@ class OpenAiCompatibleClient extends LlmClient {
     input: object,
     schema: z.ZodType<T>,
   ): Promise<Reply<T>> {
-    const format = zodResponseFormat(schema, 'answer');
-    const first = await this.send(model, system, input, schema, format);
-    if (first !== 'schema-rejected') return first;
+    const key = `${this.connection.baseUrl}|${model}`;
+    if (!withoutSchema.has(key)) {
+      const format = zodResponseFormat(schema, 'answer');
+      const first = await this.send(model, system, input, schema, format);
+      if (first !== 'schema-rejected') return first;
+    }
     const second = await this.send(model, system, input, schema, {
       type: 'json_object',
     });
-    return second === 'schema-rejected'
-      ? failure('CONFIG', 'This model does not support JSON answers')
-      : second;
+    if (second === 'schema-rejected')
+      return failure('CONFIG', 'This model does not support JSON answers');
+    if (second.ok) withoutSchema.add(key);
+    return second;
   }
 
   private async send<T>(
@@ -195,7 +218,7 @@ class OpenAiCompatibleClient extends LlmClient {
       const status = error.status as number | undefined;
       if (status === 400 && /response_format|schema/i.test(message))
         return 'schema-rejected';
-      return httpFailure(status, message);
+      return httpFailure(status, message, error.error);
     }
   }
 }
@@ -255,6 +278,7 @@ class AnthropicClient extends LlmClient {
       return httpFailure(
         error.status as number | undefined,
         clean(error.message, this.connection.apiKey),
+        error.error,
       );
     }
   }

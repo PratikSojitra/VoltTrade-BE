@@ -19,16 +19,26 @@ const SAVE_EVERY_DAYS = 20;
 const MAX_RETRY_MINUTES = 15;
 const pause = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+/** Works through its accounts one by one. */
+interface Lane {
+  isAi: boolean;
+  running: Promise<void> | null;
+  again: boolean;
+}
+
 /** Plays each account forward one trading day at a time, from stored prices. A late run gives the same trades as a daily one. */
 @Injectable()
 export class BotRunner implements OnApplicationShutdown {
   private readonly log = new Logger(BotRunner.name);
-  private running: Promise<void> | null = null;
-  private again = false;
+  /** An AI can take hours on a free plan, so the free brains do not wait for it. */
+  private readonly lanes: Lane[] = [
+    { isAi: false, running: null, again: false },
+    { isAi: true, running: null, again: false },
+  ];
+  private readonly busy = new Set<number>();
   private retry: NodeJS.Timeout | null = null;
   private retryMinutes = 1;
   private isAiBusy = false;
-  busyWith: number | null = null;
 
   constructor(
     private readonly candles: CandleStore,
@@ -38,13 +48,21 @@ export class BotRunner implements OnApplicationShutdown {
     private readonly brains: Brains,
   ) {}
 
-  /** Brings every active account up to date. Only one run at a time. */
-  runAll(): Promise<void> {
-    this.again = true;
+  isBusyWith(accountId: number): boolean {
+    return this.busy.has(accountId);
+  }
+
+  /** Brings every active account up to date. Each lane has only one run at a time. */
+  async runAll(): Promise<void> {
     if (this.retry) clearTimeout(this.retry);
     this.retry = null;
-    this.running ??= this.loop().finally(() => (this.running = null));
-    return this.running;
+    await Promise.all(
+      this.lanes.map((lane) => {
+        lane.again = true;
+        lane.running ??= this.loop(lane).finally(() => (lane.running = null));
+        return lane.running;
+      }),
+    );
   }
 
   onApplicationShutdown(): void {
@@ -61,16 +79,15 @@ export class BotRunner implements OnApplicationShutdown {
     this.retryMinutes = Math.min(MAX_RETRY_MINUTES, this.retryMinutes * 2);
   }
 
-  private async loop(): Promise<void> {
-    while (this.again) {
-      this.again = false;
-      this.isAiBusy = false;
-      // The free brains finish first; an AI can take minutes.
-      const accounts = [...this.bots.accounts].sort(
-        (a, b) => Number(a.brain === 'AI') - Number(b.brain === 'AI'),
+  private async loop(lane: Lane): Promise<void> {
+    while (lane.again) {
+      lane.again = false;
+      if (lane.isAi) this.isAiBusy = false;
+      const accounts = this.bots.accounts.filter(
+        (a) => (a.brain === 'AI') === lane.isAi,
       );
       for (const account of accounts) {
-        this.busyWith = account.id;
+        this.busy.add(account.id);
         try {
           await this.run(account);
         } catch (error) {
@@ -80,8 +97,8 @@ export class BotRunner implements OnApplicationShutdown {
             error instanceof Error ? error.stack : String(error),
           );
         }
+        this.busy.delete(account.id);
       }
-      this.busyWith = null;
       try {
         this.bots.save();
       } catch (error) {
@@ -92,12 +109,13 @@ export class BotRunner implements OnApplicationShutdown {
         );
       }
     }
-    if (this.isAiBusy) this.retryLater();
+    if (lane.isAi && this.isAiBusy) this.retryLater();
   }
 
   private async run(account: BotAccount): Promise<void> {
     if (!account.isActive) return;
     account.note = null;
+    account.blocked = null;
     let unsaved = 0;
     for (const day of this.cases.daysAfter(account.decidedThrough)) {
       // Paused or deleted meanwhile. A paused account stands still and catches up when it starts again.
@@ -222,6 +240,10 @@ export class BotRunner implements OnApplicationShutdown {
       let decision = this.training.decision(account.id, item.id);
       if (!decision) {
         try {
+          await this.brains.waitForTurn(account);
+          // Paused or deleted during the wait: do not spend a call on it.
+          if (!account.isActive || !this.bots.accounts.includes(account))
+            return false;
           const answer = await this.brains.decide(account, item);
           decision = {
             caseId: item.id,
@@ -237,7 +259,9 @@ export class BotRunner implements OnApplicationShutdown {
           };
         } catch (error) {
           if (!(error instanceof BrainStopped)) throw error;
+          if (!account.isActive) return false; // paused while the AI was asked
           account.note = error.message;
+          account.blocked = { caseId: item.id, status: error.status };
           if (error.pause) account.isActive = false;
           else this.isAiBusy = true;
           return false;
