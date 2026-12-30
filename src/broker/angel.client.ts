@@ -38,6 +38,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 @Injectable()
 export class AngelClient {
   private nextStart = 0;
+  /** How often Angel One said "too many requests" since the app started. */
+  refusals = 0;
   /** Replaced in tests. */
   wait: (ms: number) => Promise<unknown> = sleep;
 
@@ -180,11 +182,13 @@ export class AngelClient {
     } catch {
       throw new RetryableError('Angel One did not answer', false);
     }
-    if (response.status === 403)
+    if (response.status === 403) {
+      this.refusals++;
       throw new RetryableError(
         'Angel One refused the request: too many requests',
         true,
       );
+    }
     if (response.status >= 500)
       throw new RetryableError(
         `Angel One had a problem (HTTP ${response.status})`,

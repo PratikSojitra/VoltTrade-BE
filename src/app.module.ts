@@ -18,6 +18,7 @@ import { HealthController } from './health.controller';
 import { JournalController } from './journal/journal.controller';
 import { JournalService } from './journal/journal.service';
 import { CandleStore } from './market/candle.store';
+import { BrokerCheck } from './market/intraday/broker-check';
 import { IntradayController } from './market/intraday/intraday.controller';
 import { IntradayService } from './market/intraday/intraday.service';
 import { MarketDb } from './market/intraday/market.db';
@@ -61,6 +62,7 @@ import { TrainingStore } from './training/training.store';
     CandleStore,
     MarketDb,
     IntradayService,
+    BrokerCheck,
     TrainingStore,
     CaseService,
     PatternsService,

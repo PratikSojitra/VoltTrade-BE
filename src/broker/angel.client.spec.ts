@@ -134,6 +134,7 @@ describe('AngelClient', () => {
     respond(reply({}, 403), ok([]));
     await client.dailyCandles('1', '2026-01-01', '2026-01-02');
     expect(waits).toContain(60_000);
+    expect(client.refusals).toBe(1);
   });
   it('never repeats a failed login', async () => {
     respond(reply({}, 500));

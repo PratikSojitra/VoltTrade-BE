@@ -38,7 +38,7 @@ A local MCP server lets Claude Desktop, Claude Code, and other MCP clients read 
 
 ## Intraday charts
 
-The chart page has buttons for 5 minutes, 15 minutes, and 1 hour. Opening such a chart while Angel One is connected downloads the last 100 days of that stock in one request; "Load older prices" gets 100 more. Only these charts use the candles: the scanner and the bots stay on daily prices. **Not tried with a real Angel One login yet.** The checks to do first are in `docs/agent-handoff/10_DESIGN_NIFTY500_INTRADAY.md`, section 6, of the main repository.
+The chart page has buttons for 5 minutes, 15 minutes, and 1 hour. Opening such a chart while Angel One is connected downloads the last 100 days of that stock in one request; "Load older prices" gets 100 more. Only these charts use the candles: the scanner and the bots stay on daily prices. **Not tried with a real Angel One login yet.** After connecting, press "Check Angel One" on the dashboard: it compares real answers with what the app expects. What to do with each result is in `docs/agent-handoff/10_DESIGN_NIFTY500_INTRADAY.md`, section 6, of the main repository.
 
 ## The data folder
 

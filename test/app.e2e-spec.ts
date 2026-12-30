@@ -423,6 +423,10 @@ describe('VoltTrade API', () => {
     await get('/intraday?symbol=NOPE&tf=5m').expect(404);
     const refused = await post('/intraday/load', { symbol: 'TCS' }).expect(400);
     expect(refused.body.message).toContain('Connect Angel One');
+    await post('/intraday/check').expect(400);
+    await get('/intraday/check')
+      .expect(200)
+      .expect({ progress: null, result: null });
   });
 
   it('lists patterns with their status and shape', async () => {

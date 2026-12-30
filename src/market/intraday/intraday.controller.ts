@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Get,
   HttpCode,
@@ -17,7 +18,9 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-import { BrokerError } from '../../broker/angel.client';
+import { AngelClient, BrokerError } from '../../broker/angel.client';
+import { SyncService } from '../sync.service';
+import { BrokerCheck } from './broker-check';
 import { IntradayService, TIMEFRAMES } from './intraday.service';
 import type { Timeframe } from './intraday.service';
 
@@ -34,7 +37,29 @@ class LoadDto {
 
 @Controller('intraday')
 export class IntradayController {
-  constructor(private readonly intraday: IntradayService) {}
+  constructor(
+    private readonly intraday: IntradayService,
+    private readonly check: BrokerCheck,
+    private readonly angel: AngelClient,
+    private readonly sync: SyncService,
+  ) {}
+
+  @Get('check') checkState() {
+    return this.check.state();
+  }
+
+  /** Runs in the background: it takes over a minute. */
+  @Post('check') @HttpCode(202) startCheck() {
+    if (!this.angel.isConnected)
+      throw new BadRequestException('Connect Angel One first');
+    // Both together could go over the limit, and the check would blame Angel One.
+    if (this.sync.progress)
+      throw new ConflictException(
+        'Prices are being updated. Try again when that has finished.',
+      );
+    void this.check.start();
+    return this.check.state();
+  }
 
   /** What is stored, adjusted for splits and bonuses. Never calls the broker. */
   @Get() candles(@Query() { symbol, tf, limit = 1500, before }: IntradayQuery) {
