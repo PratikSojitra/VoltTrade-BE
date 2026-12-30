@@ -15,6 +15,8 @@ import {
   IsOptional,
   IsPositive,
   IsString,
+  IsUrl,
+  Matches,
   Max,
   MaxLength,
   Min,
@@ -41,6 +43,21 @@ class UpdateTradeDto {
   @IsOptional() @IsNumber() @IsPositive() exitPrice?: number;
 }
 
+class NewsDto {
+  @IsString()
+  @MaxLength(1000)
+  @Matches(/\S/, { message: 'Write what the news says' })
+  text: string;
+  /** Shown as a link, so nothing but a web address may pass. */
+  @IsOptional()
+  @MaxLength(1000)
+  @IsUrl(
+    { protocols: ['http', 'https'], require_protocol: true },
+    { message: 'The link must start with https://' },
+  )
+  link?: string;
+}
+
 @Controller('journal')
 export class JournalController {
   constructor(private readonly journal: JournalService) {}
@@ -56,6 +73,13 @@ export class JournalController {
     @Body() body: UpdateTradeDto,
   ) {
     return this.journal.view(this.journal.update(id, body));
+  }
+  @Post(':id/news') addNews(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: NewsDto,
+  ) {
+    const news = { ...body, text: body.text.trim() };
+    return this.journal.view(this.journal.addNews(id, news));
   }
   @Delete(':id') @HttpCode(204) remove(@Param('id', ParseIntPipe) id: number) {
     this.journal.remove(id);

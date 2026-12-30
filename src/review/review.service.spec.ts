@@ -4,6 +4,7 @@ import { join } from 'path';
 import type { ProvidersService } from '../ai/providers.service';
 import type { BotStore } from '../bot/bot.store';
 import type { JournalService } from '../journal/journal.service';
+import type { CandleStore } from '../market/candle.store';
 import type { TrainingStore } from '../training/training.store';
 import { ReviewService } from './review.service';
 
@@ -21,7 +22,8 @@ const trade = (i: number) => ({
   planChanges: 1,
   reason: 'MANUAL',
   r: 0.5,
-  notes: 'Felt nervous',
+  notes: 'Felt nervous about Reliance at 1234.5 on 2026-01-01',
+  news: [{ at: '2026-01-02T05:00:00Z', text: 'Jio list price', link: null }],
 });
 const answer = {
   summary: 'Fine',
@@ -53,9 +55,12 @@ function setup(
     cases: new Map(),
     decision: () => ({ reason: 'Strong volume' }),
   } as unknown as TrainingStore;
+  const candles = {
+    stocks: [{ symbol: 'RELIANCE', name: 'Reliance Industries Ltd.' }],
+  } as unknown as CandleStore;
   return {
     ask,
-    service: new ReviewService(providers, journal, bots, training),
+    service: new ReviewService(providers, journal, bots, training, candles),
   };
 }
 
@@ -67,7 +72,9 @@ describe('AI reviews', () => {
     const { ask, service } = setup(6);
     await service.create(1, 'm', id);
     const sent = JSON.stringify((ask.mock.calls[0] as unknown[])[2]);
-    expect(sent).not.toMatch(/RELIANCE|20\d\d-\d\d|1234|1200|1400/);
+    expect(sent).not.toMatch(/RELIANCE|20\d\d-\d\d|1234|1200|1400|Jio/i);
+    // The text of news could give the stock away, so only its number is sent.
+    if (id === null) expect(sent).toContain('"newsNotes":1');
     expect(sent).toContain(id === null ? 'Felt nervous' : 'Strong volume');
     if (id === null) expect(sent).toContain('further away');
   });

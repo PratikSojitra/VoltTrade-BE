@@ -248,6 +248,10 @@ describe('VoltTrade API', () => {
     expect(detail.trades.length).toBeGreaterThan(0);
     expect(detail.decisions).toHaveLength(estimate.body.patterns);
     expect(detail.values.at(-1).day).toBe('2026-12-24');
+    expect(detail.check).toEqual({
+      trades: detail.trades.length,
+      problems: [],
+    });
     await http()
       .delete('/api/ai/providers/1')
       .set('Cookie', cookie)
@@ -260,6 +264,21 @@ describe('VoltTrade API', () => {
       100 * (detail.hold.at(-1).value / 1_000_000 - 1),
       6,
     );
+  });
+
+  it('warns on the dashboard when the record of a bot is wrong', async () => {
+    const { BotStore } = jest.requireActual<
+      typeof import('../src/bot/bot.store')
+    >('../src/bot/bot.store');
+    const [account] = app.get(BotStore).accounts;
+    account.cash += 1000;
+    const { body } = await get('/status').expect(200);
+    expect(body.warnings).toEqual([
+      expect.stringContaining('The cash does not add up'),
+    ]);
+    expect(body.warnings[0]).toContain(account.name);
+    account.cash -= 1000;
+    expect((await get('/status')).body.warnings).toEqual([]);
   });
 
   it('compares AI accounts and writes a review', async () => {
@@ -412,6 +431,15 @@ describe('VoltTrade API', () => {
       ...plan,
       notes: 'Test',
     }).expect(201);
+    const news = `/journal/${trade.id}/news`;
+    for (const link of ['javascript:alert(1)', 'example.com', 'ftp://a.com/b'])
+      await post(news, { text: 'Bad link', link }).expect(400);
+    await post(news, { text: '  ' }).expect(400);
+    const { body: told } = await post(news, {
+      text: 'Good results',
+      link: 'https://example.com/results',
+    }).expect(201);
+    expect(told.news).toMatchObject([{ text: 'Good results' }]);
     await http()
       .patch(`/api/journal/${trade.id}`)
       .set('Cookie', cookie)

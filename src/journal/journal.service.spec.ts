@@ -40,6 +40,28 @@ function setup() {
 }
 
 describe('the journal', () => {
+  it('keeps news with the time it was added, only while the trade is open', () => {
+    const { journal, trade } = setup();
+    journal.addNews(trade.id, { text: 'Good results' }, noon('2026-12-29'));
+    const link = 'https://example.com/a';
+    journal.addNews(trade.id, { text: 'Order won', link }, noon('2026-12-30'));
+    expect(journal.view(trade).news).toEqual([
+      { at: '2026-12-29T06:30:00.000Z', text: 'Good results', link: null },
+      { at: '2026-12-30T06:30:00.000Z', text: 'Order won', link },
+    ]);
+    journal.update(trade.id, { exitPrice: 101 }, noon('2026-12-30'));
+    // Written afterwards, it would only explain what already happened.
+    expect(() => journal.addNews(trade.id, { text: 'Late' })).toThrow('closed');
+    expect(() => journal.addNews(99, { text: 'x' })).toThrow('does not exist');
+    expect(journal.view(trade).news).toHaveLength(2);
+  });
+
+  it('keeps at most 50 news notes for a trade', () => {
+    const { journal, trade } = setup();
+    for (let i = 0; i < 50; i++) journal.addNews(trade.id, { text: 'x' });
+    expect(() => journal.addNews(trade.id, { text: 'x' })).toThrow('50');
+  });
+
   it('ignores the entry day, then closes at the target', () => {
     const { next } = setup();
     // This low came before the entry at noon, for all we know.

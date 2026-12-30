@@ -32,6 +32,7 @@ import { istNow } from '../market/ist';
 import { CaseService } from '../training/case.service';
 import { TrainingStore } from '../training/training.store';
 import { BotRunner } from './bot.runner';
+import { checkAccount } from './check';
 import { holdValues } from './hold';
 import type { BotAccount, BrainName } from './bot.store';
 import { BotStore } from './bot.store';
@@ -202,6 +203,7 @@ export class BotController {
       hold: this.hold(account).map(([day, value]) => ({ day, value })),
       trades: trades.reverse(),
       decisions: this.decisions(account),
+      check: checkAccount(account, this.candles),
       training: account.modelState
         ? {
             inUse:

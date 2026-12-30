@@ -4,7 +4,7 @@ Lets an AI chat, such as Claude Desktop or Claude Code, read VoltTrade. It works
 
 It only reads. No tool can place an order, change a paper trade, or change a setting. It opens no port and talks only to the VoltTrade backend on this PC.
 
-**What the chat sees:** unlike the app's own AI prompts, these tools return stock names, dates, prices, and your journal notes. They go to the company behind the chat you connect. Connect it only if you are fine with that.
+**What the chat sees:** unlike the app's own AI prompts, these tools return stock names, dates, prices, and your journal notes and news. They go to the company behind the chat you connect. Connect it only if you are fine with that.
 
 ## Set up
 
@@ -71,6 +71,7 @@ Any other client: command `node`, argument the full path of `dist\mcp\main.js`, 
 | `get_active_patterns` | Patterns, newest first | `symbol`, `pattern`, `status` (`OPEN`), `minScore`, `limit` (50), `tf` |
 | `get_pattern_shape` | The points of one pattern | `id`, or `symbol` for its newest pattern |
 | `get_bot_accounts` | All bots side by side | |
+| `get_bot_details` | One bot: decisions with reasons, trades, self-check | `id`, `symbol`, `action`, `limit` (30) |
 | `get_bot_compare` | AI bots on the same patterns | |
 | `get_journal` | Your own paper trades and summary | |
 | `get_backtests` | Saved backtests | |

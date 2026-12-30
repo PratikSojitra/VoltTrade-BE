@@ -67,6 +67,7 @@ describe('MCP tools', () => {
       'get_backtests',
       'get_bot_accounts',
       'get_bot_compare',
+      'get_bot_details',
       'get_candles',
       'get_journal',
       'get_pattern_shape',
@@ -153,6 +154,48 @@ describe('MCP tools', () => {
       text: expect.stringContaining('No pattern'),
     });
     expect(await call('get_pattern_shape')).toMatchObject({ isError: true });
+  });
+
+  it('explains the decisions and trades of one bot', async () => {
+    const decision = (day: string, symbol: string, action: string) => ({
+      day,
+      symbol,
+      action,
+    });
+    const body = {
+      id: 7,
+      name: 'Gemini bot',
+      values: [{ day: 'x', value: 1 }],
+      hold: [{ day: 'x', value: 1 }],
+      trades: [{ symbol: 'M&M' }, { symbol: 'TCS' }],
+      decisions: [
+        decision('3', 'TCS', 'SKIP'),
+        decision('2', 'M&M', 'SKIP'),
+        decision('1', 'TCS', 'TAKE'),
+      ],
+    };
+    replies = [{ body }, { body }];
+    const all = JSON.parse((await call('get_bot_details', { id: 7 })).text);
+    // The value of every day would fill the chat and answers nothing.
+    expect(all).toEqual({
+      id: 7,
+      name: 'Gemini bot',
+      trades: body.trades,
+      decisions: body.decisions,
+      found: { trades: 2, decisions: 3 },
+    });
+    const some = await call('get_bot_details', {
+      id: 7,
+      symbol: 'tcs',
+      action: 'SKIP',
+      limit: 1,
+    });
+    expect(JSON.parse(some.text)).toMatchObject({
+      trades: [{ symbol: 'TCS' }],
+      decisions: [{ day: '3' }],
+      found: { trades: 1, decisions: 1 },
+    });
+    expect(urls()[0]).toBe(`${BASE}/bot/accounts/7`);
   });
 
   it('says that a stock is unknown instead of "no patterns"', async () => {

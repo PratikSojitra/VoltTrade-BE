@@ -9,9 +9,11 @@ import { ProvidersService } from '../ai/providers.service';
 import { BotStore } from '../bot/bot.store';
 import { computeMetrics } from '../engine/metrics';
 import { JournalService } from '../journal/journal.service';
+import { CandleStore } from '../market/candle.store';
 import { daysBetween } from '../market/ist';
 import { readJson, writeJson } from '../storage/json-file';
 import { TrainingStore } from '../training/training.store';
+import { hidePrivate } from './private-text';
 
 const Answer = z.object({
   summary: z.string(),
@@ -55,6 +57,7 @@ export class ReviewService {
     private readonly journal: JournalService,
     private readonly bots: BotStore,
     private readonly training: TrainingStore,
+    private readonly candles: CandleStore,
   ) {}
 
   list(accountId: number | null): Review[] {
@@ -98,12 +101,17 @@ export class ReviewService {
     return review;
   }
 
-  /** No stock names, dates, or prices. The owner's notes are sent as written. */
+  /** No stock names, dates, or prices, also not in the notes. News is only counted: its text would give the stock away. */
   private journalInput() {
     const closed = this.journal
       .overview()
       .trades.filter((t) => t.exitDay)
       .sort((a, b) => (a.exitDay! < b.exitDay! ? -1 : 1));
+    // Also the stocks that have left the index since.
+    const stocks = [
+      ...this.candles.stocks,
+      ...closed.map((t) => ({ symbol: t.symbol, name: t.symbol })),
+    ];
     const trades = closed.slice(-MAX_TRADES).map((t) => ({
       pattern: t.pattern,
       daysHeld: daysBetween(t.entryDay, t.exitDay!),
@@ -117,7 +125,8 @@ export class ReviewService {
             : 'no',
       planChanges: t.planChanges,
       r: round(t.r),
-      notes: t.notes,
+      notes: hidePrivate(t.notes, stocks),
+      newsNotes: t.news.length,
     }));
     return { trader: 'a person', totals: totals(trades), trades };
   }

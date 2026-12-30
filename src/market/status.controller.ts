@@ -8,6 +8,8 @@ import {
   Post,
 } from '@nestjs/common';
 import { Matches } from 'class-validator';
+import { BotStore } from '../bot/bot.store';
+import { checkAccount } from '../bot/check';
 import { AngelClient, BrokerError } from '../broker/angel.client';
 import { BackupService } from '../storage/backup.service';
 import { TrainingStore } from '../training/training.store';
@@ -27,6 +29,7 @@ export class StatusController {
     private readonly sync: SyncService,
     private readonly training: TrainingStore,
     private readonly backup: BackupService,
+    private readonly bots: BotStore,
   ) {}
 
   @Get('status') status() {
@@ -41,7 +44,7 @@ export class StatusController {
       stocks: this.candles.symbols().length,
       progress: this.sync.progress,
       problem: this.sync.problem,
-      warnings: this.sync.warnings,
+      warnings: [...this.sync.warnings, ...this.botWarnings()],
       lastBackup: this.backup.lastDay(),
       training: {
         patterns: this.training.cases.size,
@@ -49,6 +52,17 @@ export class StatusController {
         decisions: this.training.allDecisions().length,
       },
     };
+  }
+
+  /** One line for each bot, or a broken file would fill the dashboard. */
+  private botWarnings(): string[] {
+    return this.bots.accounts.flatMap((account) => {
+      const { problems } = checkAccount(account, this.candles);
+      if (!problems.length) return [];
+      const more =
+        problems.length > 1 ? ` (and ${problems.length - 1} more)` : '';
+      return `The self-check of the bot "${account.name}" found a mistake: ${problems[0]}${more}. Do not trust its results until this is solved.`;
+    });
   }
 
   @Post('broker/session') @HttpCode(200) async connect(

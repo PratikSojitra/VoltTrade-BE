@@ -13,6 +13,13 @@ import { inTodaysPrices, TradePrices } from '../market/trade-prices';
 import { readJson, writeJson } from '../storage/json-file';
 import { TrainingStore } from '../training/training.store';
 
+/** Something the owner read about the stock. The app sets the time, so it always shows what was known when. */
+export interface News {
+  at: string;
+  text: string;
+  link: string | null;
+}
+
 /** One of the owner's own paper trades. All prices are in the money of the entry day. */
 export interface JournalTrade extends TradePrices {
   id: number;
@@ -25,6 +32,8 @@ export interface JournalTrade extends TradePrices {
   /** Every change of plan, so moved stops cannot be forgotten. */
   changes: { day: string; stop: number; target: number }[];
   notes: string;
+  /** Only added to, never changed. Missing in trades from before this existed. */
+  news?: News[];
   /** Stop and target were checked on daily candles through this day. */
   checkedThrough: string;
   exitDay?: string;
@@ -47,6 +56,7 @@ export interface NewTrade {
 const FILE = 'journal.json';
 /** Catches typing mistakes such as 14500 for 1450. */
 const MAX_DISTANCE = 0.2;
+const MAX_NEWS = 50;
 
 @Injectable()
 export class JournalService {
@@ -167,6 +177,25 @@ export class JournalService {
     return trade;
   }
 
+  /** Only while the trade is open. News added later would explain what already happened. */
+  addNews(
+    id: number,
+    { text, link }: { text: string; link?: string },
+    now = new Date(),
+  ): JournalTrade {
+    const trade = this.find(id);
+    if (trade.exitDay)
+      throw new ConflictException('This trade is already closed');
+    const news = (trade.news ??= []);
+    if (news.length >= MAX_NEWS)
+      throw new ConflictException(
+        `A trade can have at most ${MAX_NEWS} news notes`,
+      );
+    news.push({ at: now.toISOString(), text, link: link ?? null });
+    this.save();
+    return trade;
+  }
+
   /** Only for entries made by mistake. A closed trade is part of the record. */
   remove(id: number): void {
     const trade = this.find(id);
@@ -202,6 +231,7 @@ export class JournalService {
       target: now.target,
       planChanges: trade.changes.length,
       notes: trade.notes,
+      news: trade.news ?? [],
       exitDay: trade.exitDay ?? null,
       exit,
       reason: trade.reason ?? null,
