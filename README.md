@@ -20,7 +20,7 @@ Starting prices (2017 to 24 December 2026) load by themselves from `../docs/agen
 
 ## New daily prices from Angel One
 
-1. Sign in at https://smartapi.angelone.in and create an app. Redirect URL: `http://127.0.0.1`. If it asks for a static IP, enter your current public IP; Angel One needs it for orders, which this app never sends.
+1. Sign in at https://smartapi.angelone.in and create an app. Redirect URL: any valid non-localhost HTTPS address such as `https://example.com` (Angel One rejects `http://127.0.0.1`, and this app never uses the redirect flow). If it asks for a static IP, enter your current public IP; Angel One needs it for orders, which this app never sends.
 2. On "Enable TOTP", add the secret to an authenticator app. Do not save it in this project.
 3. Copy `.env.example` to `.env`, fill in `ANGEL_API_KEY`, `ANGEL_CLIENT_CODE`, and `ANGEL_PUBLIC_IP`, and restart.
 4. After 6 PM, open the dashboard and enter your PIN and 6-digit code. This is needed once a day. Days you miss are downloaded next time.
@@ -64,7 +64,7 @@ A local MCP server lets Claude Desktop, Claude Code, and other MCP clients read 
 
 ## Splits and bonuses
 
-Angel One does not adjust old prices. Add one line to `seed/corporate_actions.csv` (`symbol,ex_date,factor`; a 1:1 bonus or a 1:2 split has factor 2) and restart. The app checks each line at the start and names a wrong one. The dashboard warns when a stock opens more than 8% lower. After a jump of more than 18% it keeps that stock's new prices out, and all bots wait, until the day is on the list. If the price really moved that much, add the day with factor 1. A bot's trade in a stock that left the Nifty 50 closes at its last price. After a Nifty 50 change, update `seed/nifty50.csv`, `seed/angel_tokens.csv`, and `seed/index_members.csv`.
+Angel One returns historical daily candles already adjusted for past splits and bonuses, so the app unadjusts newly downloaded rows with `seed/corporate_actions.csv` before saving them in `candles-1d.json` (which keeps unadjusted prices, matching the start fixture). Add one line to `seed/corporate_actions.csv` (`symbol,ex_date,factor`; a 1:1 bonus or a 1:2 split has factor 2) and restart. The app checks each line at the start and names a wrong one. The dashboard warns when a stock opens more than 8% lower. After a jump of more than 18% it keeps that stock's new prices out, and all bots wait, until the day is on the list. If the price really moved that much, add the day with factor 1. A bot's trade in a stock that left the Nifty 50 closes at its last price. After a Nifty 50 change, update `seed/nifty50.csv`, `seed/angel_tokens.csv`, and `seed/index_members.csv`.
 
 ## Check the code
 
