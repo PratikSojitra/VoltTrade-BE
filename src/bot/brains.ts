@@ -45,8 +45,12 @@ export const CASE_SET: Record<BrainName, CaseSet> = {
 /** A typing mistake must not stop the bots for days. */
 const MAX_DELAY_MS = 600_000;
 
-/** Free AI plans allow only a few calls a minute. Read each time, so tests can change it. */
-const callDelay = (): number => {
+/** A tenth more than needed: the provider's clock and ours differ. */
+const SAFETY = 1.1;
+
+/** Free AI plans allow only a few calls a minute. The setting of the provider counts before the one for all in .env. */
+const callDelay = (callsPerMinute?: number): number => {
+  if (callsPerMinute) return Math.round((60_000 / callsPerMinute) * SAFETY);
   const ms = Number(process.env.AI_CALL_DELAY_MS || 0);
   return ms > 0 ? Math.min(ms, MAX_DELAY_MS) : 0;
 };
@@ -72,12 +76,13 @@ export class Brains {
       );
   }
 
-  /** Keeps AI_CALL_DELAY_MS between two calls to the same provider. */
+  /** Keeps two calls to the same provider far enough apart. */
   async waitForTurn(account: BotAccount): Promise<void> {
     if (account.brain !== 'AI' || account.callsUsed >= account.maxCalls) return;
     const last = this.lastCalls.get(account.providerId!);
     if (last === undefined) return;
-    const ms = last + callDelay() - Date.now();
+    const { callsPerMinute } = this.providers.get(account.providerId!);
+    const ms = last + callDelay(callsPerMinute) - Date.now();
     if (ms > 0) await this.wait(ms);
   }
 

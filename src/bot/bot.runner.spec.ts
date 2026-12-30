@@ -390,6 +390,24 @@ describe('BotRunner', () => {
       }
     });
 
+    it('follows the calls a minute set for a provider before the .env file', async () => {
+      const client = fakeAi(() => take);
+      const bot = await testBot(client);
+      process.env.AI_CALL_DELAY_MS = '1000';
+      jest
+        .spyOn(bot.providers, 'get')
+        .mockReturnValue({ callsPerMinute: 5 } as never);
+      const list = waits(bot);
+      bot.account({ ...ai, startDay: '2026-11-30' });
+      await bot.runner.runAll();
+      expect(list).toHaveLength(client.calls - 1);
+      for (const ms of list) {
+        // 12 seconds, and a tenth more to be safe.
+        expect(ms).toBeGreaterThan(12_000);
+        expect(ms).toBeLessThanOrEqual(13_200);
+      }
+    });
+
     it('does not make one provider wait for another', async () => {
       const client = fakeAi(() => take);
       const bot = await testBot(client);

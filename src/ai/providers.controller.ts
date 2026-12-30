@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   ConflictException,
   Controller,
@@ -10,7 +11,16 @@ import {
   Patch,
   Post,
 } from '@nestjs/common';
-import { IsIn, IsOptional, IsString, Length, MaxLength } from 'class-validator';
+import {
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Length,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 import { BotStore } from '../bot/bot.store';
 import type { ProviderKind } from './llm.client';
 import { ProvidersService } from './providers.service';
@@ -21,8 +31,10 @@ class AddProviderDto {
   @IsOptional() @IsString() @MaxLength(300) baseUrl?: string;
   @IsOptional() @IsString() @MaxLength(500) apiKey?: string;
 }
-class KeyDto {
-  @IsString() @Length(1, 500) apiKey: string;
+class ChangeProviderDto {
+  @IsOptional() @IsString() @Length(1, 500) apiKey?: string;
+  /** null: no limit. */
+  @IsOptional() @IsInt() @Min(1) @Max(1000) callsPerMinute?: number | null;
 }
 class TestDto {
   @IsString() @Length(1, 200) model: string;
@@ -41,11 +53,15 @@ export class ProvidersController {
   @Post() add(@Body() body: AddProviderDto) {
     return this.providers.add(body);
   }
-  @Patch(':id') setKey(
+  @Patch(':id') change(
     @Param('id', ParseIntPipe) id: number,
-    @Body() body: KeyDto,
+    @Body() { apiKey, callsPerMinute }: ChangeProviderDto,
   ) {
-    return this.providers.setKey(id, body.apiKey);
+    if (!apiKey && callsPerMinute === undefined)
+      throw new BadRequestException('There is nothing to change');
+    if (callsPerMinute !== undefined)
+      this.providers.setLimit(id, callsPerMinute);
+    return apiKey ? this.providers.setKey(id, apiKey) : this.providers.view(id);
   }
   @Delete(':id') @HttpCode(204) remove(@Param('id', ParseIntPipe) id: number) {
     const user = this.bots.accounts.find((a) => a.providerId === id);

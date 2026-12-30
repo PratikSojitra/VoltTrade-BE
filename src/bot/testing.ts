@@ -35,7 +35,10 @@ export async function testBot(client?: LlmClient) {
     cpSync(process.env.DATA_DIR, scanned, { recursive: true });
   }
   const bots = new BotStore();
-  const providers = { client: () => client } as unknown as ProvidersService;
+  const providers = {
+    client: () => client,
+    get: () => ({}),
+  } as unknown as ProvidersService;
   const brains = new Brains(training, new ModelService(training), providers);
   const runner = new BotRunner(candles, cases, training, bots, brains);
   const account = (changes: Partial<BotAccount> = {}): BotAccount => {

@@ -29,6 +29,8 @@ import { TrainingController } from './training/training.controller';
 import { ReviewController } from './review/review.controller';
 import { ReviewService } from './review/review.service';
 import { BackupService } from './storage/backup.service';
+import { TransferController } from './storage/transfer.controller';
+import { SummaryController } from './summary/summary.controller';
 import { TrainingStore } from './training/training.store';
 
 @Module({
@@ -45,6 +47,8 @@ import { TrainingStore } from './training/training.store';
     JournalController,
     BacktestController,
     ReviewController,
+    TransferController,
+    SummaryController,
   ],
   providers: [
     { provide: APP_GUARD, useClass: AuthGuard },

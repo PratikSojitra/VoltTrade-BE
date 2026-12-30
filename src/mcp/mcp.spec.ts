@@ -46,6 +46,7 @@ afterAll(() => (global.fetch = realFetch));
 describe('MCP tools', () => {
   it.each([
     ['get_status', {}, '/status'],
+    ['get_day_summary', {}, '/summary'],
     ['get_stocks', {}, '/stocks'],
     ['get_bot_accounts', {}, '/bot/accounts'],
     ['get_bot_compare', {}, '/bot/compare'],
@@ -69,6 +70,7 @@ describe('MCP tools', () => {
       'get_bot_compare',
       'get_bot_details',
       'get_candles',
+      'get_day_summary',
       'get_journal',
       'get_pattern_shape',
       'get_status',

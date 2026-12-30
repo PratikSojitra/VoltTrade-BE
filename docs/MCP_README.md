@@ -66,6 +66,7 @@ Any other client: command `node`, argument the full path of `dist\mcp\main.js`, 
 | Tool | Reads | Options |
 |---|---|---|
 | `get_status` | Last day with prices, problems, warnings | |
+| `get_day_summary` | The last day: patterns, trades, stopped bots | |
 | `get_stocks` | Nifty 50 latest closes | |
 | `get_candles` | Daily candles of one stock | `symbol`, `limit` (100), `before`, `tf` |
 | `get_active_patterns` | Patterns, newest first | `symbol`, `pattern`, `status` (`OPEN`), `minScore`, `limit` (50), `tf` |

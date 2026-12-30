@@ -195,6 +195,14 @@ describe('VoltTrade API', () => {
       .send({ apiKey: KEY })
       .expect(200);
     await get('/ai/providers/1/models').expect(200).expect(['gemini-test']);
+    const change = (body: object) =>
+      http().patch('/api/ai/providers/1').set('Cookie', cookie).send(body);
+    for (const wrong of [{}, { callsPerMinute: 0 }, { callsPerMinute: 1.5 }])
+      await change(wrong).expect(400);
+    const { body: limited } = await change({ callsPerMinute: 10 }).expect(200);
+    expect(limited).toMatchObject({ callsPerMinute: 10, keyLast4: '-987' });
+    const { body: free } = await change({ callsPerMinute: null }).expect(200);
+    expect(free).not.toHaveProperty('callsPerMinute');
     // With another secret the saved key cannot be read, and the owner is told what to do.
     const secret = process.env.APP_SECRET;
     process.env.APP_SECRET = '1'.repeat(64);
@@ -279,6 +287,15 @@ describe('VoltTrade API', () => {
     expect(body.warnings[0]).toContain(account.name);
     account.cash -= 1000;
     expect((await get('/status')).body.warnings).toEqual([]);
+  });
+
+  it('sums up the last day', async () => {
+    const { body } = await get('/summary').expect(200);
+    expect(body).toMatchObject({ day: '2026-12-24', stopped: [] });
+    const { body: all } = await get('/patterns?limit=2000');
+    expect(body.patterns).toHaveLength(
+      all.patterns.filter((p: { day: string }) => p.day === body.day).length,
+    );
   });
 
   it('compares AI accounts and writes a review', async () => {
@@ -509,6 +526,33 @@ describe('VoltTrade API', () => {
       version: 1,
     });
     expect(text).not.toContain(KEY);
+  });
+
+  it('hands out all data in one file, and takes it back in', async () => {
+    const { body: file } = await get('/transfer/export')
+      .buffer(true)
+      .parse((res, done) => {
+        const parts: Buffer[] = [];
+        res.on('data', (part: Buffer) => parts.push(part));
+        res.on('end', () => done(null, Buffer.concat(parts)));
+      })
+      .expect(200);
+    const upload = (content: Buffer) =>
+      http()
+        .post('/api/transfer/import')
+        .set('Cookie', cookie)
+        .set('Content-Type', 'application/octet-stream')
+        .send(content);
+    await upload(Buffer.from('hello')).expect(400);
+    await get('/transfer').expect(200).expect({ pending: null });
+    const { body } = await upload(file as Buffer).expect(200);
+    expect(body.pending).toMatchObject({ bots: 4, journalTrades: 1 });
+    await http()
+      .delete('/api/transfer/import')
+      .set('Cookie', cookie)
+      .expect(204);
+    await get('/transfer').expect({ pending: null });
+    await http().get('/api/transfer/export').expect(401);
   });
 
   it('explains what is missing before connecting Angel One', async () => {

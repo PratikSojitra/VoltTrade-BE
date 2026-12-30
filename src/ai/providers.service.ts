@@ -23,6 +23,8 @@ interface Provider {
   baseUrl?: string;
   encryptedKey?: string;
   keyLast4?: string;
+  /** What the owner's plan allows. The bots keep below it. */
+  callsPerMinute?: number;
 }
 export type ProviderView = Omit<Provider, 'encryptedKey'>;
 
@@ -41,6 +43,10 @@ export class ProvidersService {
 
   list(): ProviderView[] {
     return this.providers.map(view);
+  }
+
+  view(id: number): ProviderView {
+    return view(this.get(id));
   }
 
   get(id: number): Provider {
@@ -72,6 +78,15 @@ export class ProvidersService {
     };
     setKey(provider, input.apiKey);
     this.providers.push(provider);
+    this.save();
+    return view(provider);
+  }
+
+  /** null takes the limit away. */
+  setLimit(id: number, callsPerMinute: number | null): ProviderView {
+    const provider = this.get(id);
+    if (callsPerMinute === null) delete provider.callsPerMinute;
+    else provider.callsPerMinute = callsPerMinute;
     this.save();
     return view(provider);
   }

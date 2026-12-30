@@ -62,6 +62,11 @@ export function createMcpServer(api: VoltTradeApi): McpServer {
     'State of the app: the last day with prices, broker connection, problems, warnings, and the size of the training data.',
   );
   plain(
+    'get_day_summary',
+    '/summary',
+    'What happened on the last day with prices: new patterns, trades opened and closed by the owner ("You") and the bots, bots that stopped, and whether newer prices are missing (isBehind). The best start for "what happened today?".',
+  );
+  plain(
     'get_stocks',
     '/stocks',
     'The Nifty 50 stocks with their latest daily close and its change.',

@@ -27,10 +27,10 @@ Starting prices (2017 to 24 December 2026) load by themselves from `../docs/agen
 
 ## Free AI plans
 
-Free plans allow only a few calls a minute, and a bot that starts months back needs hundreds. Set `AI_CALL_DELAY_MS` in `.env` and restart: for example `7000` for 10 calls a minute, or `13000` for 5. Expect it to take a while: 200 patterns at 13 seconds are about 45 minutes. When a bot has to stop, the first row in its Decisions says which limit it was. After a provider's limit it goes on by itself. Only the bots wait; Test in Settings and AI reviews do not.
+Free plans allow only a few calls a minute, and a bot that starts months back needs hundreds. Enter your limit in Settings, at "Most calls a minute" of that provider. The bots then wait a tenth longer than needed between two calls. Expect it to take a while: 200 patterns at 5 calls a minute are about 45 minutes. `AI_CALL_DELAY_MS` in `.env` does the same in milliseconds, for every provider without its own number. When a bot has to stop, the first row in its Decisions says which limit it was. After a provider's limit it goes on by itself. Only the bots wait; Test in Settings and AI reviews do not.
 
 - AI bots run one after another. Bots without AI do not wait for them.
-- If a bot still hits the limit, choose a higher number. A refused call is sent once more by itself, and that can count too.
+- If a bot still hits the limit, enter a smaller one. A refused call is sent once more by itself, and that can count too.
 
 ## Read VoltTrade from an AI chat
 
@@ -54,6 +54,13 @@ A local MCP server lets Claude Desktop, Claude Code, and other MCP clients read 
 - **Restore** by stopping the app, unpacking the `.gz` files of one day, and putting them back in `data`, with `backtests` as a folder.
 - **Forgot the password?** Stop the app, delete `owner.json` and `sessions.json`, and start again.
 - Never commit this folder. Git ignores it.
+
+## Move to another PC
+
+1. On the old PC: Settings, "Save my data". The file holds bots, journal, training data, backtests, reviews, and prices. It holds no login, no AI key, and no broker session. Keep it private: broker data must not be shared.
+2. On the new PC: create your login, then Settings, "Load data from another PC". Close VoltTrade and start it again. The data is replaced before the app opens its files; the old data goes to `data/backups/before-import-…`.
+3. Enter the AI keys on the new PC with "Change key". If it already has a key for the same provider, that key is used.
+4. From now on use only one of the two PCs. Two histories cannot be joined.
 
 ## Splits and bonuses
 
