@@ -105,7 +105,10 @@ export class AngelClient {
     return rows.sort((a, b) => (a[0] < b[0] ? -1 : 1));
   }
 
-  /** 5-minute candles, oldest first, as sent: also auctions, and the candle that is still running. At most 100 days. */
+  /**
+   * 5-minute candles, oldest first, as sent: also auctions, and the candle that is still running. At most 100 days.
+   * Not known: whether old ones are adjusted for splits, as the daily ones are.
+   */
   async intradayCandles(
     token: string,
     from: string,

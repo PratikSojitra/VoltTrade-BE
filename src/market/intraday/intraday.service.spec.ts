@@ -18,16 +18,27 @@ const HOLIDAY = '2026-12-25';
 const at = (day: string, time: string) => new Date(toTime(day, time) * 1000);
 
 /** A stand-in for Angel One. It can cut its answers off, as some developers report. */
-function setup({ maxRows = Infinity, firstDay = '2017-01-02' } = {}) {
+function setup({
+  maxRows = Infinity,
+  firstDay = '2017-01-02',
+  /** What the broker multiplies the prices of a day with. */
+  sends = () => 1,
+  lastDaily = '2026-12-28',
+} = {}) {
   process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'volttrade-'));
-  const daily = range('2026-01-01', '2026-12-28').filter(
+  const daily = range('2026-01-01', lastDaily).filter(
     (d) => isWeekday(d) && d !== HOLIDAY,
   );
-  let factor = 1;
+  let action = { exDate: '', factor: 1 };
   const candles = {
     stocks: [{ symbol: 'TCS', token: '11536' }],
-    bars: () => ({ day: daily }),
-    factorAfter: () => factor,
+    bars: () => ({
+      day: daily,
+      high: daily.map(() => 101),
+      low: daily.map(() => 99),
+    }),
+    factorAfter: (_: string, day: string) =>
+      day < action.exDate ? action.factor : 1,
   } as unknown as CandleStore;
   const asked: [string, string][] = [];
   const angel = {
@@ -39,7 +50,8 @@ function setup({ maxRows = Infinity, firstDay = '2017-01-02' } = {}) {
         .flatMap((day) =>
           Array.from({ length: 75 }, (_, i): IntradayRow => {
             const t = toTime(day, '09:15') + i * 300;
-            return [t, 100.05, 101, 99, 100, 10];
+            const k = sends(day);
+            return [t, 100.05 * k, 101 * k, 99 * k, 100 * k, 10 / k];
           }),
         );
       return Promise.resolve(rows.slice(0, maxRows));
@@ -58,7 +70,8 @@ function setup({ maxRows = Infinity, firstDay = '2017-01-02' } = {}) {
     asked,
     service,
     evening,
-    split: (f: number) => (factor = f),
+    split: (factor: number, exDate = '2027-01-04') =>
+      (action = { exDate, factor }),
   };
 }
 
@@ -166,6 +179,49 @@ describe('intraday candles', () => {
     });
     const older = service.view('TCS', '5m', 2, hour[0].time).candles;
     expect(older.at(-1)!.time).toBe(toTime('2026-12-24', '15:25'));
+    db.close();
+  });
+
+  // Whether Angel One adjusts old 5-minute candles is not known. TECHM really had this one.
+  const EX_DATE = '2026-11-30';
+  it.each([
+    ['already adjusted', () => 1],
+    ['as traded', (day: string) => (day < EX_DATE ? 2 : 1)],
+  ])('shows no jump at a split when prices come %s', async (_, sends) => {
+    const { service, evening, split, db } = setup({ sends });
+    split(2, EX_DATE);
+    await service.load('TCS', evening);
+    const { candles, from } = service.view('TCS', '5m', 5000);
+    expect(from! < EX_DATE).toBe(true);
+    for (const { high, low, volume } of candles)
+      expect({ high, low, volume }).toEqual({ high: 101, low: 99, volume: 10 });
+    // What is saved is always as traded, so a later line in the list is right for all of it.
+    const [saved] = db.candles('TCS', 1, toTime(EX_DATE, '09:00'));
+    expect(saved.slice(2, 4)).toEqual([202, 198]);
+    db.close();
+  });
+
+  it('keeps out days that do not fit the daily candle, and asks again later', async () => {
+    // The broker already adjusts for a split that is not in the list yet.
+    const isOld = (day: string) => day < '2026-12-22';
+    const { service, asked, evening, db } = setup({
+      sends: (day) => (isOld(day) ? 0.5 : 1),
+    });
+    await service.load('TCS', evening);
+    expect(service.view('TCS', '5m', 5000).from).toBe('2026-12-22');
+    expect([...db.loadedDays('TCS')].filter(isOld)).toEqual([]);
+    const later = new Date(evening.getTime() + 31 * 60_000);
+    await service.load('TCS', later);
+    expect(asked[1][1]).toBe('2026-12-21');
+    db.close();
+  });
+
+  it('is not done with a day before its daily candle is there to compare', async () => {
+    const { service, evening, db } = setup({ lastDaily: '2026-12-24' });
+    await service.load('TCS', evening);
+    expect(service.view('TCS', '5m', 1).through).toBe('2026-12-28');
+    expect(db.loadedDays('TCS').has('2026-12-24')).toBe(true);
+    expect(db.loadedDays('TCS').has('2026-12-28')).toBe(false);
     db.close();
   });
 

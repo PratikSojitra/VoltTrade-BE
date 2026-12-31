@@ -168,6 +168,16 @@ describe('the daily update', () => {
     expect(candles.completeThrough).toBe(TUE);
   });
 
+  it('knows the newest split that saved prices reach', () => {
+    const { candles } = setup();
+    const { symbol, exDate, factor } = candles.latestSplit()!;
+    // TECHM in seed/corporate_actions.csv. A newer line there changes this.
+    expect(exDate >= '2026-11-30').toBe(true);
+    expect(exDate <= candles.lastDay(symbol)!).toBe(true);
+    expect(factor).toBeGreaterThanOrEqual(1.5);
+    expect(candles.hasActionOn(symbol, exDate)).toBe(true);
+  });
+
   it('does not double-adjust Angel One history that is already adjusted for past splits', async () => {
     // RELIANCE has a 2x bonus on 2024-10-28 in seed/corporate_actions.csv.
     const { candles, sync } = setup((symbol, _rows, from) => {

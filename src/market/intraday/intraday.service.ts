@@ -5,6 +5,7 @@ import { addDays, daysBetween, istNow, lastCompletedDay } from '../ist';
 import { aggregate } from './aggregate';
 import { MarketDb } from './market.db';
 import { BASE_SECONDS, dayOf, IntradayRow, regularCandles } from './session';
+import { scaleToTraded } from './split-scale';
 
 export const TIMEFRAMES = { '5m': 300, '15m': 900, '1h': 3600 } as const;
 export type Timeframe = keyof typeof TIMEFRAMES;
@@ -125,10 +126,13 @@ export class IntradayService {
     const complete = new Set(
       days.slice(isStartCut ? 1 : 0, isEndCut ? -1 : undefined),
     );
+    const scales = this.scales(symbol, rows);
     const isNewest = ![...this.db.loadedDays(symbol)].some((d) => d > to);
     const done = expected.filter((d) => {
       if (d > final) return false; // still trading
-      if (has.has(d)) return complete.has(d);
+      // Without its daily candle it is not known whether the prices are adjusted.
+      if (has.has(d))
+        return complete.has(d) && scales.get(d) != null && known.includes(d);
       // Nothing for a day that did have trading. Believe it only if the answer is whole, and not simply empty.
       const isInside =
         !(isStartCut && d < days[0]) && !(isEndCut && d > days.at(-1)!);
@@ -136,10 +140,31 @@ export class IntradayService {
     });
     this.db.save(
       symbol,
-      rows.filter(([t]) => complete.has(dayOf(t)) || dayOf(t) > final),
+      rows
+        .filter(([t]) => complete.has(dayOf(t)) || dayOf(t) > final)
+        .flatMap(([t, open, high, low, close, volume]): IntradayRow[] => {
+          const k = scales.get(dayOf(t));
+          return k == null
+            ? []
+            : [
+                [
+                  t,
+                  open * k,
+                  high * k,
+                  low * k,
+                  close * k,
+                  Math.round(volume / k),
+                ],
+              ];
+        }),
       done,
     );
-    this.waitForOthers(symbol, expected, done, now, isStartCut || isEndCut);
+    const isCut = isStartCut || isEndCut;
+    this.waitForOthers(
+      symbol,
+      expected.filter((d) => !done.includes(d) && (!isCut || complete.has(d))),
+      now,
+    );
 
     if (!isEndCut) return false;
     const [first, last] = [[...complete][0], [...complete].at(-1)];
@@ -150,22 +175,55 @@ export class IntradayService {
     return true;
   }
 
-  /** Days without a full answer must not be asked for again at once, or older ones would never get their turn. */
-  private waitForOthers(
+  /**
+   * For each day, what makes its prices as traded. Angel One adjusts old daily candles for splits, and may do the same
+   * here, so the daily candle decides. Null: they do not fit it, and the day must not be shown.
+   */
+  private scales(
     symbol: string,
-    expected: string[],
-    done: string[],
-    now: Date,
-    isCut: boolean,
-  ): void {
-    if (isCut) return;
+    rows: IntradayRow[],
+  ): Map<string, number | null> {
+    const bars = this.candles.bars(symbol);
+    const received = new Map<string, { high: number; low: number }>();
+    for (const [t, , high, low] of rows) {
+      const day = received.get(dayOf(t));
+      if (!day) received.set(dayOf(t), { high, low });
+      else {
+        day.high = Math.max(day.high, high);
+        day.low = Math.min(day.low, low);
+      }
+    }
+    const daily = new Map(bars.day.map((d, i) => [d, i]));
+    const scales = new Map<string, number | null>();
+    for (const [day, highLow] of received) {
+      const i = daily.get(day);
+      scales.set(
+        day,
+        i === undefined
+          ? 1
+          : scaleToTraded(
+              highLow,
+              { high: bars.high[i], low: bars.low[i] },
+              this.candles.factorAfter(symbol, day),
+            ),
+      );
+    }
+    const unclear = [...scales].filter(([, k]) => k === null);
+    if (unclear.length)
+      this.log.warn(
+        `${symbol}: the 5-minute prices of ${unclear.length} day(s), such as ${unclear[0][0]}, do not fit the daily ones and are left out. Is a split missing in seed/corporate_actions.csv?`,
+      );
+    return scales;
+  }
+
+  /** Days that are not done must not be asked for again at once, or older ones would never get their turn. */
+  private waitForOthers(symbol: string, days: string[], now: Date): void {
     const today = istNow(now).day;
-    for (const day of expected)
-      if (!done.includes(day))
-        this.notBefore.set(
-          `${symbol}|${day}`,
-          now.getTime() + (day === today ? 5 : 30) * MINUTE_MS,
-        );
+    for (const day of days)
+      this.notBefore.set(
+        `${symbol}|${day}`,
+        now.getTime() + (day === today ? 5 : 30) * MINUTE_MS,
+      );
   }
 
   private missingDays(symbol: string, now = new Date()): string[] {

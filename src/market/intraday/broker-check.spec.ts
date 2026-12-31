@@ -37,7 +37,11 @@ interface Faults {
   daily?: (row: Row) => Row;
   refuseAt?: number;
   fail?: Error;
+  /** Prices before the split as traded, not adjusted. */
+  isTraded?: { daily?: boolean; intraday?: boolean };
+  volumeBeforeSplit?: number;
 }
+const SPLIT = { symbol: 'S7', token: '7', exDate: '2026-11-30', factor: 2 };
 function setup(faults: Faults = {}) {
   process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'volttrade-'));
   const days = range('2026-01-01', '2026-12-28').filter(isTrading);
@@ -56,26 +60,38 @@ function setup(faults: Faults = {}) {
     })),
     bars: () => bars,
     factorAfter: () => 1,
+    latestSplit: () => SPLIT,
   } as unknown as CandleStore;
   let calls = 0;
   const angel = {
     isConnected: true,
     refusals: 0,
-    intradayCandles: (_: string, from: string, to: string) => {
+    intradayCandles: (token: string, from: string, to: string) => {
       if (faults.fail) return Promise.reject(faults.fail);
       if (++calls === faults.refuseAt) angel.refusals++;
       if (from === HOLIDAY && to === HOLIDAY)
         return Promise.resolve(faults.holiday ?? []);
       const rows = range(from, to)
         .filter(isTrading)
-        .flatMap(faults.day ?? goodDay);
+        .flatMap(faults.day ?? goodDay)
+        .map(([t, o, h, l, c, v]): IntradayRow => {
+          const isBefore =
+            token === SPLIT.token && t < toTime(SPLIT.exDate, '00:00');
+          const k = isBefore && faults.isTraded?.intraday ? SPLIT.factor : 1;
+          return [t, o * k, h * k, l * k, c * k, v];
+        });
       return Promise.resolve(rows.slice(0, faults.maxRows));
     },
-    dailyCandles: (_: string, from: string, to: string) =>
+    dailyCandles: (token: string, from: string, to: string) =>
       Promise.resolve(
         range(from, to)
           .filter(isTrading)
-          .map((d): Row => [d, 100, 101, 99, 100, 800])
+          .map((d): Row => {
+            const isBefore = token === SPLIT.token && d < SPLIT.exDate;
+            const k = isBefore && faults.isTraded?.daily ? SPLIT.factor : 1;
+            const volume = (isBefore && faults.volumeBeforeSplit) || 800;
+            return [d, 100 * k, 101 * k, 99 * k, 100 * k, volume];
+          })
           .map(faults.daily ?? ((r) => r)),
       ),
   };
@@ -100,6 +116,7 @@ describe('the check of Angel One', () => {
       'HOURS',
       'AUCTION',
       'MATCH',
+      'SPLIT',
       'HOLIDAY',
       'SPEED',
     ]);
@@ -158,6 +175,24 @@ describe('the check of Angel One', () => {
         ),
     }).run();
     expect(MATCH.status).toBe('WRONG');
+  });
+
+  it('says how 5-minute prices before a split come. The app copes with both', async () => {
+    const adjusted = (await setup().run()).SPLIT;
+    expect(adjusted.status).toBe('OK');
+    expect(adjusted.detail).toMatch(/S7.*2026-11-30.*already adjusted/);
+    const traded = (await setup({ isTraded: { intraday: true } }).run()).SPLIT;
+    expect(traded.status).toBe('OK');
+    expect(traded.detail).toContain('as traded');
+  });
+
+  it('notices daily prices or volumes that are not adjusted, because the daily update relies on it', async () => {
+    const prices = (await setup({ isTraded: { daily: true } }).run()).SPLIT;
+    expect(prices.status).toBe('WRONG');
+    expect(prices.detail).toContain('daily prices');
+    const volumes = (await setup({ volumeBeforeSplit: 400 }).run()).SPLIT;
+    expect(volumes.status).toBe('WRONG');
+    expect(volumes.detail).toContain('daily volumes');
   });
 
   it('notices candles on a holiday', async () => {

@@ -1,4 +1,4 @@
-/** [start in seconds since 1970, open, high, low, close, volume] of 5 minutes, as the broker sent it. */
+/** [start in seconds since 1970, open, high, low, close, volume] of 5 minutes. */
 export type IntradayRow = [number, number, number, number, number, number];
 
 /** The size that is stored. Larger candles are made from it. */

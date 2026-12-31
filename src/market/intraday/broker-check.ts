@@ -13,6 +13,7 @@ import {
   secondOfDay,
   toTime,
 } from './session';
+import { scaleToTraded } from './split-scale';
 
 const FILE = 'broker-check.json';
 const SYMBOL = 'RELIANCE';
@@ -24,6 +25,8 @@ const AUCTION_MONTHS = ['2026-10-01', '2026-11-30'] as const;
 const FAST_REQUESTS = 35;
 /** Prices have steps of 5 paise. */
 const SAME = 0.051;
+/** An ordinary move overnight is smaller than this. */
+const MAX_STEP = 0.15;
 
 /**
  * OK: as expected. LOOK: the app copes, but it is good to know. WRONG: something must be fixed before intraday
@@ -36,6 +39,7 @@ const TITLES = {
   HOURS: 'Candles from 09:15 to 15:25',
   AUCTION: 'No ordinary trading after 15:15 from August to early December',
   MATCH: 'Intraday candles fit the daily ones',
+  SPLIT: 'Prices before a split are understood',
   HOLIDAY: 'No candles on a holiday',
   SPEED: `${FAST_REQUESTS} requests without a refusal`,
 };
@@ -102,6 +106,7 @@ export class BrokerCheck {
         return checkAuction(auction);
       },
       MATCH: () => this.checkMatch(recent, auction),
+      SPLIT: () => this.checkSplit(),
       HOLIDAY: async () => {
         const rows = await this.ask(HOLIDAY, HOLIDAY);
         return rows.length
@@ -138,8 +143,12 @@ export class BrokerCheck {
     return this.candles.stocks.find((s) => s.symbol === SYMBOL)!.token;
   }
 
-  private ask(from: string, to: string): Promise<IntradayRow[]> {
-    return this.angel.intradayCandles(this.token, from, to);
+  private ask(
+    from: string,
+    to: string,
+    token = this.token,
+  ): Promise<IntradayRow[]> {
+    return this.angel.intradayCandles(token, from, to);
   }
 
   private lastKnownDay(): string {
@@ -163,9 +172,8 @@ export class BrokerCheck {
       );
     const differences = days.flatMap((day) => {
       const i = bars.day.indexOf(day);
-      const f = this.candles.factorAfter(SYMBOL, day);
       return (['open', 'high', 'low', 'close'] as const).flatMap((name, k) => {
-        const theirs = (received.get(day)![k + 1] as number) / f;
+        const theirs = received.get(day)![k + 1] as number;
         return Math.abs(theirs - bars[name][i]) > SAME
           ? [
               `${day} ${name}: Angel One ${rupees(theirs)}, stored ${rupees(bars[name][i])}`,
@@ -209,9 +217,14 @@ export class BrokerCheck {
       const i = bars.day.indexOf(day);
       const f = this.candles.factorAfter(SYMBOL, day);
       const own = rows.filter(([t]) => dayOf(t) === day);
-      const high = Math.max(...own.map((r) => r[2])) / f;
-      const low = Math.min(...own.map((r) => r[3])) / f;
-      const volume = own.reduce((sum, r) => sum + r[5], 0) * f;
+      const received = {
+        high: Math.max(...own.map((r) => r[2])),
+        low: Math.min(...own.map((r) => r[3])),
+      };
+      const daily = { high: bars.high[i], low: bars.low[i] };
+      const k = (scaleToTraded(received, daily, f) ?? f) / f;
+      const [high, low] = [received.high * k, received.low * k];
+      const volume = own.reduce((sum, r) => sum + r[5], 0) / k;
       shares.push(volume / bars.volume[i]);
       return Math.abs(high - bars.high[i]) > SAME ||
         Math.abs(low - bars.low[i]) > SAME
@@ -234,6 +247,60 @@ export class BrokerCheck {
       : ok(
           `High and low are the same on ${days.length - differences.length} of ${days.length} days. ${volume}`,
         );
+  }
+
+  /** Looks at the step between the last price before a split and the first one after it. */
+  private async checkSplit(): Promise<Finding> {
+    const split = this.candles.latestSplit();
+    if (!split) return skipped('No split in the stored prices.');
+    const { symbol, token, exDate, factor } = split;
+    const [from, to] = [addDays(exDate, -9), addDays(exDate, 5)];
+    const name = `${symbol}, split on ${exDate}`;
+    const isAdjusted = (before: number, after: number): boolean | null => {
+      const off = (step: number) => Math.abs(before / after / step - 1);
+      if (Math.min(off(1), off(factor)) > MAX_STEP) return null;
+      return off(1) < off(factor);
+    };
+
+    const daily = await this.angel.dailyCandles(token, from, to);
+    const old = daily.filter((r) => r[0] < exDate);
+    const first = daily.find((r) => r[0] >= exDate);
+    if (!old.length || !first)
+      return wrong(`${name}: Angel One sent no daily prices around that day.`);
+    if (!isAdjusted(old.at(-1)![4], first[1]))
+      return wrong(
+        `${name}: the daily prices before it are not adjusted, from ${rupees(old.at(-1)![4])} to ${rupees(first[1])}. The daily update expects adjusted ones and would save wrong prices. Do not let the bots go on before this is clear.`,
+      );
+    const bars = this.candles.bars(symbol);
+    const shares = old
+      .map((r) => r[5] / bars.volume[bars.day.indexOf(r[0])])
+      .filter((s) => s > 0)
+      .sort((a, b) => a - b);
+    const share = shares[Math.floor(shares.length / 2)] ?? 1;
+    if (Math.abs(share * factor - 1) < Math.abs(share - 1))
+      return wrong(
+        `${name}: the daily volumes before it are not adjusted, only the prices. The daily update expects both, so volumes before a split are saved wrong.`,
+      );
+
+    const rows = regularCandles(
+      await this.ask(from, to, token),
+      Date.now() / 1000,
+    );
+    const start = toTime(exDate, '00:00');
+    const last = rows.filter((r) => r[0] < start).at(-1);
+    const next = rows.find((r) => r[0] >= start);
+    if (!last || !next)
+      return wrong(
+        `${name}: Angel One sent no 5-minute prices around that day.`,
+      );
+    const isIntradayAdjusted = isAdjusted(last[4], next[1]);
+    if (isIntradayAdjusted === null)
+      return wrong(
+        `${name}: the 5-minute prices go from ${rupees(last[4])} to ${rupees(next[1])}, which fits neither adjusted prices nor prices as traded.`,
+      );
+    return ok(
+      `${name}: daily prices come already adjusted, 5-minute prices ${isIntradayAdjusted ? 'already adjusted too' : 'as traded'}. The app handles this.`,
+    );
   }
 
   /** One small request for each of 35 stocks, at the speed of the daily update. */

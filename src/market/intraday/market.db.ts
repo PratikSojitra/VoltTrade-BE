@@ -16,7 +16,7 @@ const TABLES = `
     PRIMARY KEY (symbol, day)) WITHOUT ROWID, STRICT;`;
 
 /**
- * 5-minute candles in data/market.db: whole paise, as the broker sent them. The only class that knows SQLite.
+ * 5-minute candles in data/market.db: whole paise, as traded: not adjusted for splits. The only class that knows SQLite.
  * Everything in it can be downloaded again, so it is in no backup.
  */
 @Injectable()

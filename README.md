@@ -40,15 +40,17 @@ A local MCP server lets Claude Desktop, Claude Code, and other MCP clients read 
 
 The chart page has buttons for 5 minutes, 15 minutes, and 1 hour. Opening such a chart while Angel One is connected downloads the last 100 days of that stock in one request; "Load older prices" gets 100 more. Only these charts use the candles: the scanner and the bots stay on daily prices. **Not tried with a real Angel One login yet.** After connecting, press "Check Angel One" on the dashboard: it compares real answers with what the app expects. What to do with each result is in `docs/agent-handoff/10_DESIGN_NIFTY500_INTRADAY.md`, section 6, of the main repository.
 
+It is not known yet whether Angel One adjusts old 5-minute prices for splits, as it does with daily ones. So the app compares each day with its daily candle, and saves prices as traded in both cases. Days that fit neither are left out, with a line in the log: probably a split is missing in `seed/corporate_actions.csv`.
+
 ## The data folder
 
 | File | Content |
 |---|---|
 | `training.jsonl` | **The one training file**: patterns, results, decisions, models. See [docs/TRAINING_FILE.md](docs/TRAINING_FILE.md) |
 | `bot-accounts.json` | Paper accounts and their trades |
-| `candles-1d.json` | Daily prices as the broker sent them |
+| `candles-1d.json` | Daily prices as traded, not adjusted for splits |
 | `ai-providers.json`, `app-secret` | Encrypted AI keys, and the secret that opens them |
-| `market.db` | 5-minute candles for the charts (SQLite). Can be downloaded again, so it is in no backup |
+| `market.db` | 5-minute candles for the charts, as traded (SQLite). Can be downloaded again, so it is in no backup |
 | `journal.json`, `watchlist.json` | Your own paper trades and stock list |
 | `backtests/`, `reviews.json` | Saved backtests and AI reviews |
 | `backups/` | A compressed copy of these files for each of the last 14 days the app ran, without prices |

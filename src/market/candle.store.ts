@@ -163,6 +163,17 @@ export class CandleStore implements OnModuleInit {
     return unadjust(rows, this.actionsFor(symbol));
   }
 
+  /** The newest split or bonus among the listed stocks, if saved prices reach it. Small ones look like an ordinary move. */
+  latestSplit(): (Action & { symbol: string; token: string }) | null {
+    const splits = this.stocks.flatMap(({ symbol, token }) =>
+      this.actionsFor(symbol)
+        .filter((a) => a.factor >= 1.5)
+        .filter((a) => a.exDate <= (this.lastDay(symbol) ?? ''))
+        .map((a) => ({ ...a, symbol, token })),
+    );
+    return splits.sort((a, b) => (a.exDate < b.exDate ? 1 : -1))[0] ?? null;
+  }
+
   hasActionOn(symbol: string, day: string): boolean {
     return this.actionsFor(symbol).some((a) => a.exDate === day);
   }
