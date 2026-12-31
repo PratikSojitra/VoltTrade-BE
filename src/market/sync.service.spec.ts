@@ -33,7 +33,7 @@ function setup(
     dailyCandles: (token: string, from: string) => {
       angel.calls++;
       const { symbol } = candles.stocks.find((s) => s.token === token)!;
-      const close = candles.lastRow(symbol)![4];
+      const close = candles.lastRow(symbol)?.[4] ?? 100;
       const rows = [MON, TUE]
         .filter((d) => d >= from)
         .map((d): Row => [d, close, close, close, close, 1]);
@@ -166,5 +166,78 @@ describe('the daily update', () => {
     await Promise.all([first, sync.start()]);
     expect(refreshed()).toBe(2);
     expect(candles.completeThrough).toBe(TUE);
+  });
+
+  it('does not double-adjust Angel One history that is already adjusted for past splits', async () => {
+    // RELIANCE has a 2x bonus on 2024-10-28 in seed/corporate_actions.csv.
+    const { candles, sync } = setup((symbol, _rows, from) => {
+      if (symbol !== 'RELIANCE' || from > '2024-10-25') return [];
+      return [
+        ['2024-10-25', 1343.5, 1344.35, 1322, 1327.85, 1000],
+        ['2024-10-28', 1337, 1353, 1322.1, 1334.35, 500],
+      ];
+    });
+    // Simulate a fresh empty store receiving already-adjusted rows from Angel One.
+    (
+      candles as unknown as {
+        file: { completeThrough: string | null; rows: Record<string, Row[]> };
+      }
+    ).file = {
+      completeThrough: null,
+      rows: {},
+    };
+    const allCandles = candles as unknown as {
+      rebuild: () => void;
+    };
+    allCandles.rebuild();
+    await sync.start();
+    const bars = candles.bars('RELIANCE');
+    expect(bars.day).toEqual(['2024-10-25', '2024-10-28']);
+    expect(bars.close[0]).toBeCloseTo(1327.85, 6);
+    expect(bars.close[1]).toBeCloseTo(1334.35, 6);
+    expect(bars.volume[0]).toBeCloseTo(1000, 6);
+    expect(candles.lastRow('RELIANCE')![4]).toBeCloseTo(1334.35, 6);
+  });
+
+  it('accepts incremental already-adjusted rows across a listed split without a false hold', async () => {
+    const { candles, sync } = setup((symbol) =>
+      symbol === 'RELIANCE'
+        ? [
+            ['2026-12-28', 1228, 1237.7, 1220.1, 1230.4, 100],
+            ['2026-12-29', 1231, 1231, 1212.8, 1221, 200],
+          ]
+        : [
+            ['2026-12-28', 100, 101, 99, 100, 100],
+            ['2026-12-29', 100, 101, 99, 100, 100],
+          ],
+    );
+    const file = (
+      candles as unknown as {
+        file: { completeThrough: string | null; rows: Record<string, Row[]> };
+      }
+    ).file;
+    // Set pre-split RELIANCE close on 2026-12-24 so 2026-12-29 (with mocked 2x action) looks already adjusted.
+    file.rows.RELIANCE = [['2026-12-24', 2460, 2460, 2460, 2460, 50]];
+    file.completeThrough = '2026-12-24';
+    for (const s of candles.symbols()) {
+      if (s !== 'RELIANCE')
+        file.rows[s] = [['2026-12-24', 100, 101, 99, 100, 100]];
+    }
+    const actions = (
+      candles as unknown as {
+        actions: Map<string, { exDate: string; factor: number }[]>;
+      }
+    ).actions;
+    actions.set('RELIANCE', [
+      ...(actions.get('RELIANCE') ?? []),
+      { exDate: '2026-12-29', factor: 2 },
+    ]);
+    await sync.start();
+    expect(sync.warnings).toEqual([]);
+    expect(candles.completeThrough).toBe('2026-12-29');
+    const rel = candles.bars('RELIANCE');
+    expect(rel.close[0]).toBeCloseTo(1230, 6);
+    expect(rel.close[1]).toBeCloseTo(1230.4, 6);
+    expect(rel.close[2]).toBeCloseTo(1221, 6);
   });
 });

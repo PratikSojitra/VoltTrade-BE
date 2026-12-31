@@ -158,6 +158,11 @@ export class CandleStore implements OnModuleInit {
     return factorAfter(this.actionsFor(symbol), day);
   }
 
+  /** Reverses known splits and bonuses so stored rows match the unadjusted convention of this file. */
+  unadjust(symbol: string, rows: Row[]): Row[] {
+    return unadjust(rows, this.actionsFor(symbol));
+  }
+
   hasActionOn(symbol: string, day: string): boolean {
     return this.actionsFor(symbol).some((a) => a.exDate === day);
   }

@@ -124,7 +124,11 @@ export class SyncService implements OnApplicationBootstrap {
   /** Saves the rows before a huge jump and keeps the rest out, or the bots would trade a split as a crash. */
   private addUntilGap(symbol: string, rows: Row[]): boolean {
     const last = this.candles.lastRow(symbol);
-    const fresh = rows.filter((r) => !last || r[0] > last[0]);
+    // Angel One returns history already adjusted for splits and bonuses; unadjust before storing so bars() does not divide twice.
+    const fresh = this.candles.unadjust(
+      symbol,
+      rows.filter((r) => !last || r[0] > last[0]),
+    );
     // In a first download the old jumps are history. The scanner skips them.
     const gap = last
       ? firstUnexplained(last, fresh, (day) =>

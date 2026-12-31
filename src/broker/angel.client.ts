@@ -84,7 +84,7 @@ export class AngelClient {
       );
   }
 
-  /** Final daily candles, oldest first, with prices as traded: not adjusted for splits or bonuses. */
+  /** Final daily candles, oldest first. Angel One returns history already adjusted for past splits and bonuses. */
   async dailyCandles(token: string, from: string, to: string): Promise<Row[]> {
     const rows: Row[] = [];
     // One request may cover 2,000 days.
@@ -94,8 +94,9 @@ export class AngelClient {
         exchange: 'NSE',
         symboltoken: token,
         interval: 'ONE_DAY',
-        fromdate: `${start} 09:00`,
-        todate: `${end < to ? end : to} 15:45`,
+        // Angel One timestamps daily candles at 00:00 IST; starting at 09:00 drops the start day itself.
+        fromdate: `${start} 00:00`,
+        todate: `${end < to ? end : to} 23:59`,
       });
       for (const [time, open, high, low, close, volume] of (reply.data ??
         []) as [string, ...number[]][])
