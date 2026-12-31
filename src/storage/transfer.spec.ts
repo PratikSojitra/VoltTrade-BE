@@ -150,6 +150,20 @@ describe('moving data to another PC', () => {
     expect(readdirSync(dir)).toEqual([]);
   });
 
+  it('keeps a chat bot away from an older VoltTrade, which would skip all its patterns', () => {
+    const version = () =>
+      (JSON.parse(gunzipSync(exportData()).toString()) as { version: number })
+        .version;
+    oldPc();
+    expect(version()).toBe(1);
+    writeJson('bot-accounts.json', [{ id: 1, brain: 'EXTERNAL', trades: [] }]);
+    expect(version()).toBe(2);
+    const file = exportData();
+    newPc();
+    stageImport(file);
+    expect(pendingImport()).toMatchObject({ bots: 1 });
+  });
+
   const packed = (value: unknown) => gzipSync(JSON.stringify(value));
   const good = {
     app: 'volttrade',
@@ -160,7 +174,7 @@ describe('moving data to another PC', () => {
   it.each([
     ['another file', Buffer.from('hello')],
     ['another app', packed({ ...good, app: 'x' })],
-    ['a newer version', packed({ ...good, version: 2 })],
+    ['a newer version', packed({ ...good, version: 3 })],
     ['no training file', packed({ ...good, files: {} })],
     [
       'a path outside the folder',

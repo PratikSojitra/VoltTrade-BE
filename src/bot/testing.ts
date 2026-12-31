@@ -11,6 +11,8 @@ import { TrainingStore } from '../training/training.store';
 import { BotAccount, BotStore } from './bot.store';
 import { BotRunner } from './bot.runner';
 import { Brains } from './brains';
+import { ChatService } from './chat.service';
+import { PatternsService } from '../training/patterns.service';
 
 /** The scan of 10 years takes seconds, so it runs once and each test gets a copy. */
 let scanned: string | null = null;
@@ -39,8 +41,16 @@ export async function testBot(client?: LlmClient) {
     client: () => client,
     get: () => ({}),
   } as unknown as ProvidersService;
-  const brains = new Brains(training, new ModelService(training), providers);
-  const runner = new BotRunner(candles, cases, training, bots, brains);
+  const chat = new ChatService(
+    candles,
+    cases,
+    training,
+    new PatternsService(candles, training),
+    bots,
+  );
+  const models = new ModelService(training);
+  const brains = new Brains(training, models, providers, chat);
+  const runner = new BotRunner(candles, cases, training, bots, brains, chat);
   const account = (changes: Partial<BotAccount> = {}): BotAccount => {
     const startDay = changes.startDay ?? '2019-12-31';
     const item: BotAccount = {
@@ -74,6 +84,7 @@ export async function testBot(client?: LlmClient) {
     cases,
     bots,
     brains,
+    chat,
     runner,
     providers,
     account,

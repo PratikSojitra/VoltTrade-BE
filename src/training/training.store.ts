@@ -43,8 +43,8 @@ export type Action = 'TAKE' | 'SKIP' | 'ERROR';
 export interface Decision {
   caseId: string;
   accountId: number;
-  brain: 'RULES' | 'TRAINED' | 'AI';
-  /** Which AI decided, for example "Gemini" and its model name. */
+  brain: 'RULES' | 'TRAINED' | 'AI' | 'EXTERNAL';
+  /** Which AI decided, for example "Gemini" and its model name. For EXTERNAL: what the chat calls itself. */
   provider?: string;
   model?: string;
   promptVersion?: number;
