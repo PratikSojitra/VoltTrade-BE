@@ -1,8 +1,8 @@
 # volttrade-mcp
 
-Lets an AI chat, such as Claude Desktop or Claude Code, read VoltTrade. It works with any MCP client that can start a local program. The AI providers in Settings are separate and keep working as before.
+Lets an AI chat, such as Claude Desktop or Claude Code, read VoltTrade, and, if you want, decide for a paper bot. It works with any MCP client that can start a local program. The AI providers in Settings are separate and keep working as before.
 
-It only reads. No tool can place an order, change a paper trade, or change a setting. It opens no port and talks only to the VoltTrade backend on this PC.
+No tool can place an order or change a setting. Without `VOLTTRADE_MCP_MODE` it only reads. It opens no port and talks only to the VoltTrade backend on this PC.
 
 **What the chat sees:** unlike the app's own AI prompts, these tools return stock names, dates, prices, and your journal notes and news. They go to the company behind the chat you connect. Connect it only if you are fine with that.
 
@@ -54,11 +54,12 @@ claude mcp add --scope user --env "VOLTTRADE_SESSION_COOKIE=$(Get-Clipboard)" --
 
 To replace an old cookie there, run `claude mcp remove --scope user volttrade` first.
 
-Any other client: command `node`, argument the full path of `dist\mcp\main.js`, and the two settings below. Do not use `npm run mcp` as the command. npm prints its own lines first, and they break the protocol. `npm run mcp` is only for a quick look: it should say `volttrade-mcp is ready`. Stop it with Ctrl+C.
+Any other client: command `node`, argument the full path of `dist\mcp\main.js`, and the settings below. Do not use `npm run mcp` as the command. npm prints its own lines first, and they break the protocol. `npm run mcp` is only for a quick look: it should say `volttrade-mcp is ready`. Stop it with Ctrl+C.
 
 | Setting | Meaning |
 |---|---|
 | `VOLTTRADE_SESSION_COOKIE` | The cookie, with or without `vt_session=` in front |
+| `VOLTTRADE_MCP_MODE` | `read` (default), `open`, or `blind`. See "Let the chat decide" |
 | `VOLTTRADE_API_URL` | Default `http://127.0.0.1:4000/api`. Only an address on this PC is accepted |
 
 ## Tools
@@ -80,9 +81,38 @@ Any other client: command `node`, argument the full path of `dist\mcp\main.js`, 
 - `tf` accepts only `1d`, because the app has only daily candles.
 - `status` can also be `WAITING`, `ACTIVE`, `TARGET`, `STOP`, `TIMEOUT`, `NOT_ENTERED`, or `ALL`.
 
-## Not built: `submit_paper_decision`
+## Let the chat decide
 
-The backend has no route that accepts a `TAKE` or `SKIP` from outside. A bot asks its own brain and moves on through the days by itself. A good version needs a new kind of bot that waits for an outside answer, and a rule for what happens when no answer comes. That changes the core of the bot, so it is left for later.
+Make a bot first: Paper bot, New bot, **Chat agent**, and choose what the chat sees. Then add one line to `env` in the settings of step 3, and restart the chat app: `"VOLTTRADE_MCP_MODE": "blind"` or `"open"`.
+
+| | Blind | Open |
+|---|---|---|
+| The chat sees | What the AI models see: no name, date, or price | Everything, and it may look up news |
+| Days | Past days, then new ones | New days only |
+| Tools | Only the two below | All tools above, and the two below |
+| Without an answer | The bot waits | Missed at 09:15 on the next weekday |
+
+| Tool | Job |
+|---|---|
+| `get_pending_decisions` | The patterns that wait. Blind: one at a time |
+| `submit_paper_decision` | Records `TAKE` or `SKIP` with a reason. Final. No order is placed |
+
+What to write in the chat: *Decide the next 20 patterns for my VoltTrade bot, one after the other.*
+
+**A blind test is only worth something if the chat cannot look things up.** The app cannot check this:
+
+1. Change the VoltTrade entry of the chat app to `blind`. Do not keep a second one in `read` or `open`.
+2. Use a chat without access to your files, such as Claude Desktop without file tools. Claude Code and Antigravity can open `data`, where all results are.
+3. Do not name stocks or days in that chat, and do not paste results from the app.
+4. Start a new chat after about 20 patterns, and for a second try on the same days. Turn its memory off. The best of many tries is luck.
+
+Only one blind bot can run at a time: the 60 days shown for one could hold what happened after an older pattern of another. Pause the first one to use a second.
+
+**An open bot needs you every evening:** update the prices after 18:00, then ask the chat before 09:15. A paused open bot misses the patterns of those days.
+
+**Once you have a chat bot, do not start an older VoltTrade on the same data**, such as another branch in Git. It does not know chat bots, and passes over all their patterns for good. "Save my data" files with a chat bot are refused by an older version for the same reason.
+
+The bot page shows the chat's reasons. They are not in the training file, and are never sent to an AI provider.
 
 ## Try it on historical data
 
@@ -102,4 +132,6 @@ An empty folder is filled with the prices through 24 December 2026 from `docs/ag
 |---|---|
 | VoltTrade is not running | Start VoltTrade |
 | VoltTrade needs a login | The cookie is wrong or older than 7 days. Repeat steps 2 and 3 |
+| This pattern is not waiting for an answer | It was answered already, or its deadline has passed. Let the chat get the pending patterns again. After a restart of VoltTrade a blind pattern has a new id |
+| The chat gets no patterns | The mode must fit the bot (`blind` or `open`), and the bot must not be paused. An open bot has none on a day without new patterns |
 | The server does not start | Run step 1 again, and check the path. The chat app's MCP log shows the reason |

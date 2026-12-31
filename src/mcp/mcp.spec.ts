@@ -2,7 +2,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
-import { apiFromEnv, VoltTradeApi } from './api';
+import { TASK } from '../ai/prompt';
+import { apiFromEnv, modeFromEnv, VoltTradeApi } from './api';
+import type { Mode } from './api';
 import { createMcpServer } from './server';
 
 const TOKEN = 'a1'.repeat(32);
@@ -21,8 +23,8 @@ const fetchMock = jest.fn((url: string, options: RequestInit) => {
 const urls = () => fetchMock.mock.calls.map(([url]) => String(url));
 
 let client: Client;
-async function connect(cookie: string | undefined = TOKEN) {
-  const server = createMcpServer(new VoltTradeApi(BASE, cookie));
+async function connect(mode?: Mode) {
+  const server = createMcpServer(new VoltTradeApi(BASE, TOKEN), mode);
   const [here, there] = InMemoryTransport.createLinkedPair();
   client = new Client({ name: 'test', version: '0' });
   await Promise.all([server.connect(there), client.connect(here)]);
@@ -77,12 +79,13 @@ describe('MCP tools', () => {
       'get_stocks',
     ]);
     for (const tool of tools) expect(tool.annotations?.readOnlyHint).toBe(true);
-    for (const file of readdirSync(__dirname).filter(
-      (f) => !f.endsWith('.spec.ts'),
-    ))
-      expect(readFileSync(join(__dirname, file), 'utf8')).not.toMatch(
-        /broker\/|'(POST|PUT|PATCH|DELETE)'|console\.log/,
-      );
+    const code = readdirSync(__dirname)
+      .filter((f) => !f.endsWith('.spec.ts'))
+      .map((f) => readFileSync(join(__dirname, f), 'utf8'))
+      .join('\n');
+    expect(code).not.toMatch(/broker\/|'(PUT|PATCH|DELETE)'|console\.log/);
+    // The one request that writes: a paper decision.
+    expect(code.match(/POST/g)).toHaveLength(1);
   });
 
   it.each([
@@ -229,6 +232,118 @@ describe('MCP tools', () => {
   });
 });
 
+describe('MCP tools for a chat bot', () => {
+  const ID = '5f0c9a1e-0000-4000-8000-000000000000';
+  const names = async () => (await client.listTools()).tools.map((t) => t.name);
+  const reconnect = async (mode: Mode) => {
+    const before = await names();
+    await client.close();
+    await connect(mode);
+    return before;
+  };
+
+  it('adds two tools for an open bot', async () => {
+    const reading = await reconnect('open');
+    expect(await names()).toEqual([
+      ...reading,
+      'get_pending_decisions',
+      'submit_paper_decision',
+    ]);
+    replies = [{ body: [{ accountId: 4, patterns: [] }] }];
+    expect((await call('get_pending_decisions')).text).toBe(
+      '[{"accountId":4,"patterns":[]}]',
+    );
+    expect(urls()).toEqual([`${BASE}/bot/pending?kind=open`]);
+  });
+
+  it('gives a blind chat nothing to look things up with', async () => {
+    await reconnect('blind');
+    expect(await names()).toEqual([
+      'get_pending_decisions',
+      'submit_paper_decision',
+    ]);
+    await call('get_pending_decisions');
+    expect(urls()).toEqual([`${BASE}/bot/pending?kind=blind`]);
+    expect(await call('get_candles', { symbol: 'TCS' })).toMatchObject({
+      isError: true,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks a blind chat the same question as an AI bot', async () => {
+    await reconnect('blind');
+    const { tools } = await client.listTools();
+    expect(tools[0].description).toContain(TASK);
+  });
+
+  it.each(['open', 'blind'] as const)(
+    'sends a decision to its one route in the mode %s',
+    async (mode) => {
+      await reconnect(mode);
+      replies = [{ status: 201, body: { saved: true, left: 3 } }];
+      const decision = { id: ID, action: 'TAKE', reason: 'Strong volume' };
+      expect(
+        await call('submit_paper_decision', {
+          accountId: 4,
+          ...decision,
+          agent: 'Claude Desktop',
+        }),
+      ).toEqual({ isError: false, text: '{"saved":true,"left":3}' });
+      const [url, options] = fetchMock.mock.calls[0];
+      expect(url).toBe(`${BASE}/bot/accounts/4/decisions`);
+      expect(options).toMatchObject({
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          Cookie: `vt_session=${TOKEN}`,
+          'Content-Type': 'application/json',
+        },
+      });
+      expect(JSON.parse(options.body as string)).toEqual({
+        ...decision,
+        agent: 'Claude Desktop',
+      });
+    },
+  );
+
+  it.each([
+    { accountId: 4, id: ID, action: 'ERROR', reason: 'x' },
+    { accountId: '4/../5', id: ID, action: 'TAKE', reason: 'x' },
+    { accountId: 4, id: ID, action: 'TAKE' },
+  ])('refuses the decision %j before it is sent', async (decision) => {
+    await reconnect('open');
+    expect((await call('submit_paper_decision', decision)).isError).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('passes on why a decision was refused', async () => {
+    await reconnect('open');
+    replies = [{ status: 409, body: { message: 'This bot is paused' } }];
+    expect(
+      await call('submit_paper_decision', {
+        accountId: 4,
+        id: ID,
+        action: 'SKIP',
+        reason: 'x',
+      }),
+    ).toEqual({ isError: true, text: 'This bot is paused' });
+  });
+
+  it('says truthfully in each mode whether it can change something', async () => {
+    const annotations = async () =>
+      (await client.listTools()).tools.find(
+        (t) => t.name === 'submit_paper_decision',
+      )?.annotations;
+    expect(client.getInstructions()).toContain('no tool can');
+    for (const mode of ['open', 'blind'] as const) {
+      await reconnect(mode);
+      expect(client.getInstructions()).not.toContain('no tool can');
+      expect(client.getInstructions()).toContain('final');
+      expect(await annotations()).toMatchObject({ readOnlyHint: false });
+    }
+  });
+});
+
 describe('MCP login and errors', () => {
   it('sends the session cookie, and never follows a redirect with it', async () => {
     await call('get_status');
@@ -298,6 +413,16 @@ describe('MCP settings', () => {
   ])('never sends the cookie to %s', (url) => {
     expect(() => apiFromEnv({ VOLTTRADE_API_URL: url })).toThrow(
       'VOLTTRADE_API_URL',
+    );
+  });
+
+  it('reads only, unless another mode is chosen', () => {
+    expect(modeFromEnv({})).toBe('read');
+    expect(modeFromEnv({ VOLTTRADE_MCP_MODE: '' })).toBe('read');
+    expect(modeFromEnv({ VOLTTRADE_MCP_MODE: ' Blind ' })).toBe('blind');
+    expect(modeFromEnv({ VOLTTRADE_MCP_MODE: 'open' })).toBe('open');
+    expect(() => modeFromEnv({ VOLTTRADE_MCP_MODE: 'write' })).toThrow(
+      'read, open, or blind',
     );
   });
 

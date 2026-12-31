@@ -1,17 +1,24 @@
 import { mean } from '../engine/math';
 import { computeMetrics } from '../engine/metrics';
 import { PATTERNS } from '../engine/types';
-import type { Decision, TrainingCase } from '../training/training.store';
+import type {
+  Decision,
+  TrainingCase,
+  TrainingStore,
+} from '../training/training.store';
 
 /** Raise this on any wording or input change. Accounts keep the version they started with. */
 export const PROMPT_VERSION = 1;
 
-export const SYSTEM_PROMPT = `You review one chart pattern for a paper-trading experiment on Indian large-cap stocks. No real money is used.
+/** The question itself. Also asked in a blind chat, which answers through a tool in place of JSON. */
+export const TASK = `You review one chart pattern for a paper-trading experiment on Indian large-cap stocks. No real money is used.
 The trade would buy at the next day's open with the given stop and target, and close after at most 20 trading days. The round-trip cost is 0.25%.
 Prices are rescaled so the latest close is 100. Volume is relative to its 20-day average. You do not know the stock or the date; do not guess them.
 "R" is profit divided by the risk to the stop: -1 is a full loss.
 "pastResults" covers all earlier trades of this pattern. "similarPast" covers the earlier trades whose numbers look most like this one; a few trades can be luck. "earlierDecisions" shows how earlier AI answers turned out.
-Past results show that these patterns alone have little or no edge. Answer TAKE only if the bars, market, and similar trades give a specific reason to expect better than usual. Otherwise answer SKIP.
+Past results show that these patterns alone have little or no edge. Answer TAKE only if the bars, market, and similar trades give a specific reason to expect better than usual. Otherwise answer SKIP.`;
+
+export const SYSTEM_PROMPT = `${TASK}
 Reply with JSON only: {"action": "TAKE" or "SKIP", "confidence": number from 0 to 100, "reason": "at most two short sentences"}.`;
 
 export type FinishedCase = TrainingCase & { result: { r: number } };
@@ -51,6 +58,13 @@ export function mostSimilar(
     .slice(0, n)
     .map(({ c }) => c);
 }
+
+/** What the AI sees of a pattern, from what was known on its day. */
+export const inputFor = (
+  item: TrainingCase,
+  store: Pick<TrainingStore, 'finishedBy' | 'allDecisions'>,
+): object =>
+  buildInput(item, store.finishedBy(item.day, 'STRICT'), store.allDecisions());
 
 /**
  * What the AI sees. `finished` must hold only trades whose result was known by the pattern's day.

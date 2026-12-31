@@ -13,6 +13,7 @@ import { BotController } from './bot/bot.controller';
 import { BotRunner } from './bot/bot.runner';
 import { BotStore } from './bot/bot.store';
 import { Brains } from './bot/brains';
+import { ChatService } from './bot/chat.service';
 import { AngelClient } from './broker/angel.client';
 import { HealthController } from './health.controller';
 import { JournalController } from './journal/journal.controller';
@@ -62,6 +63,7 @@ import { TrainingStore } from './training/training.store';
     ProvidersService,
     BotStore,
     Brains,
+    ChatService,
     BotRunner,
     JournalService,
     BacktestService,

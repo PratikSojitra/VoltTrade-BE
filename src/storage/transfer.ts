@@ -18,6 +18,8 @@ const PENDING = 'import-pending.json';
 const PROVIDERS = 'ai-providers.json';
 const TRAINING = 'training.jsonl';
 const VERSION = 1;
+/** With a chat bot. A VoltTrade that does not know them refuses this file. It would pass over all their patterns for good. */
+const VERSION_WITH_CHAT = 2;
 const MAX_UNPACKED = 500_000_000;
 
 /** Everything that moves. Never the login, the secret, the broker session, or an AI key. */
@@ -55,6 +57,11 @@ function movableFiles(): string[] {
   );
 }
 
+const hasChatBot = (accounts = '[]'): boolean =>
+  (JSON.parse(accounts) as { brain?: string }[]).some(
+    (a) => a.brain === 'EXTERNAL',
+  );
+
 /** One compressed file with all of the owner's data. */
 export function exportData(now = new Date()): Buffer {
   const files = Object.fromEntries(
@@ -68,7 +75,9 @@ export function exportData(now = new Date()): Buffer {
     );
   const content: Package = {
     app: 'volttrade',
-    version: VERSION,
+    version: hasChatBot(files['bot-accounts.json'])
+      ? VERSION_WITH_CHAT
+      : VERSION,
     at: now.toISOString(),
     files,
   };
@@ -164,7 +173,7 @@ function check(file: Buffer): Package {
   }
   if (content?.app !== 'volttrade' || !content.files)
     throw new BadRequestException('This is not a VoltTrade data file');
-  if (content.version !== VERSION)
+  if (![VERSION, VERSION_WITH_CHAT].includes(content.version))
     throw new BadRequestException(
       'This file is from another version of VoltTrade. Update VoltTrade on both PCs first.',
     );

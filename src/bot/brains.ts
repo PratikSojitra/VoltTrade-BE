@@ -1,6 +1,6 @@
 import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { predict } from '../engine/logistic';
-import { buildInput, FinishedCase, SYSTEM_PROMPT } from '../ai/prompt';
+import { inputFor, SYSTEM_PROMPT } from '../ai/prompt';
 import { ProvidersService } from '../ai/providers.service';
 import {
   explain,
@@ -15,6 +15,7 @@ import {
   TrainingStore,
 } from '../training/training.store';
 import type { BlockedStatus, BotAccount, BrainName } from './bot.store';
+import { ChatService } from './chat.service';
 
 export interface Answer {
   action: Action;
@@ -24,7 +25,7 @@ export interface Answer {
   tokensOut?: number;
 }
 
-/** The AI cannot answer now. `pause` means the owner has to fix something first. */
+/** The AI or the chat cannot answer now. `pause` means the owner has to fix something first. */
 export class BrainStopped extends Error {
   constructor(
     message: string,
@@ -35,10 +36,11 @@ export class BrainStopped extends Error {
   }
 }
 
-/** The rules and the AI judge the scanner's patterns. The trained model judges the wider set it learned from. */
+/** The rules, the AI, and a chat judge the scanner's patterns. The trained model judges the wider set it learned from. */
 export const CASE_SET: Record<BrainName, CaseSet> = {
   RULES: 'STRICT',
   AI: 'STRICT',
+  EXTERNAL: 'STRICT',
   TRAINED: 'LOOSE',
 };
 
@@ -68,6 +70,7 @@ export class Brains {
     private readonly store: TrainingStore,
     private readonly models: ModelService,
     private readonly providers: ProvidersService,
+    private readonly chat: ChatService,
   ) {
     const delay = process.env.AI_CALL_DELAY_MS;
     if (delay && !(Number(delay) >= 0))
@@ -90,7 +93,19 @@ export class Brains {
     if (account.brain === 'RULES')
       return { action: 'TAKE', reason: 'The rules take every pattern.' };
     if (account.brain === 'TRAINED') return this.askModel(account, item);
+    if (account.brain === 'EXTERNAL') return this.askChat(account, item);
     return this.askAi(account, item);
+  }
+
+  /** The answer comes from outside, at any time. Until then the bot waits, or the pattern is missed for good. */
+  private askChat(account: BotAccount, item: TrainingCase): Answer {
+    if (this.chat.isMissed(account, item.day))
+      return { action: 'ERROR', reason: 'No answer before the market opened' };
+    throw new BrainStopped(
+      this.chat.noteFor(account),
+      false,
+      'WAITING_FOR_ANSWER',
+    );
   }
 
   private askModel(account: BotAccount, item: TrainingCase): Answer {
@@ -118,11 +133,7 @@ export class Brains {
         true,
         'CALL_LIMIT_REACHED',
       );
-    const finished = this.store.finishedBy(
-      item.day,
-      'STRICT',
-    ) as FinishedCase[];
-    const input = buildInput(item, finished, this.store.allDecisions());
+    const input = inputFor(item, this.store);
     const client = this.clientOf(account);
     account.callsUsed++;
     const result = await client

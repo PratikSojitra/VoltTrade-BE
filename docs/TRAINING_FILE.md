@@ -9,7 +9,7 @@ It has one JSON object per line. Lines are only added at the end, never changed.
 | `meta` | First line: version and the names of the 20 inputs, in order |
 | `case` | One pattern: shape, inputs, market, and its result if known |
 | `result` | The result of an earlier case, added when 20 trading days have passed |
-| `decision` | What a bot decided: `TAKE`, `SKIP`, or `ERROR`, with reason, provider, and model |
+| `decision` | What a bot decided: `TAKE`, `SKIP`, or `ERROR`, with reason, provider, and model. With `brain` `EXTERNAL` an AI chat decided: `provider` is what it calls itself, its reason is kept with the bot, and `ERROR` means that no answer came in time |
 | `model` | One weekly version of the app's own model |
 
 ## Case

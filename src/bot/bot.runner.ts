@@ -1,4 +1,5 @@
 import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
 import {
   checkBar,
   COST_PCT,
@@ -13,6 +14,7 @@ import { byStockThenPattern, CaseService } from '../training/case.service';
 import { TrainingStore } from '../training/training.store';
 import { BotAccount, BotStore, PaperTrade } from './bot.store';
 import { Brains, BrainStopped, CASE_SET } from './brains';
+import { ChatService } from './chat.service';
 
 const SAVE_EVERY_DAYS = 20;
 /** A busy AI is asked again after 1 minute, then 2, 4, 8, and every 15. */
@@ -46,6 +48,7 @@ export class BotRunner implements OnApplicationShutdown {
     private readonly training: TrainingStore,
     private readonly bots: BotStore,
     private readonly brains: Brains,
+    private readonly chat: ChatService,
   ) {}
 
   isBusyWith(accountId: number): boolean {
@@ -56,13 +59,26 @@ export class BotRunner implements OnApplicationShutdown {
   async runAll(): Promise<void> {
     if (this.retry) clearTimeout(this.retry);
     this.retry = null;
+    await Promise.all(this.lanes.map((lane) => this.start(lane)));
+  }
+
+  /** Just after the deadline of the open chat bots. Without this, a missed pattern would seem to wait until the evening. */
+  @Cron('0 16 9 * * 1-5', { timeZone: 'Asia/Kolkata' })
+  afterDeadline(): void {
+    void this.runFree();
+  }
+
+  /** Only the bots without an AI service. After an answer from a chat, a busy AI must not be asked again at once. */
+  async runFree(): Promise<void> {
     await Promise.all(
-      this.lanes.map((lane) => {
-        lane.again = true;
-        lane.running ??= this.loop(lane).finally(() => (lane.running = null));
-        return lane.running;
-      }),
+      this.lanes.filter((l) => !l.isAi).map((l) => this.start(l)),
     );
+  }
+
+  private start(lane: Lane): Promise<void> {
+    lane.again = true;
+    lane.running ??= this.loop(lane).finally(() => (lane.running = null));
+    return lane.running;
   }
 
   onApplicationShutdown(): void {
@@ -121,6 +137,7 @@ export class BotRunner implements OnApplicationShutdown {
       // Paused or deleted meanwhile. A paused account stands still and catches up when it starts again.
       if (!account.isActive || !this.bots.accounts.includes(account)) return;
       if (account.tradedThrough < day) {
+        this.chat.voidLateAnswers(account, day);
         this.open(account, day);
         this.close(account, day);
         account.values.push([day, this.valueOn(account, day)]);
@@ -233,7 +250,7 @@ export class BotRunner implements OnApplicationShutdown {
     }
   }
 
-  /** Returns false if the AI could not answer. The same day is then tried again on the next run. */
+  /** Returns false if the AI or the chat has not answered. The same day is then tried again on the next run. */
   private async decide(account: BotAccount, day: string): Promise<boolean> {
     const orders: BotAccount['pending'] = [];
     for (const item of this.cases.on(day, CASE_SET[account.brain])) {
@@ -263,7 +280,7 @@ export class BotRunner implements OnApplicationShutdown {
           account.note = error.message;
           account.blocked = { caseId: item.id, status: error.status };
           if (error.pause) account.isActive = false;
-          else this.isAiBusy = true;
+          else if (account.brain === 'AI') this.isAiBusy = true;
           return false;
         }
         if (!this.bots.accounts.includes(account)) return false; // deleted while the AI was thinking

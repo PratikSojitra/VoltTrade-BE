@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Delete,
   Get,
@@ -24,6 +25,7 @@ import {
   Max,
   Min,
 } from 'class-validator';
+import { Transform } from 'class-transformer';
 import { PROMPT_VERSION } from '../ai/prompt';
 import { ProvidersService } from '../ai/providers.service';
 import { computeMetrics } from '../engine/metrics';
@@ -32,14 +34,20 @@ import { istNow } from '../market/ist';
 import { CaseService } from '../training/case.service';
 import { TrainingStore } from '../training/training.store';
 import { BotRunner } from './bot.runner';
+import { ChatService } from './chat.service';
 import { checkAccount } from './check';
 import { holdValues } from './hold';
 import type { BotAccount, BrainName } from './bot.store';
 import { BotStore } from './bot.store';
 
+const trim = ({ value }: { value: unknown }): unknown =>
+  typeof value === 'string' ? value.trim() : value;
+
 class CreateAccountDto {
   @IsString() @Length(1, 60) name: string;
-  @IsIn(['RULES', 'TRAINED', 'AI']) brain: BrainName;
+  @IsIn(['RULES', 'TRAINED', 'AI', 'EXTERNAL']) brain: BrainName;
+  /** EXTERNAL only. */
+  @IsOptional() @IsBoolean() isBlind?: boolean;
   @IsOptional() @IsInt() providerId?: number;
   @IsOptional() @IsString() @Length(1, 200) model?: string;
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) startDay?: string;
@@ -51,6 +59,16 @@ class CreateAccountDto {
 class UpdateAccountDto {
   @IsOptional() @IsBoolean() isActive?: boolean;
   @IsOptional() @IsInt() @Min(1) @Max(5000) maxCalls?: number;
+}
+class PendingQuery {
+  @IsIn(['open', 'blind']) kind: 'open' | 'blind';
+}
+class AnswerDto {
+  @IsString() @Length(1, 100) id: string;
+  @IsIn(['TAKE', 'SKIP']) action: 'TAKE' | 'SKIP';
+  @Transform(trim) @IsString() @Length(1, 300) reason: string;
+  /** What the chat calls itself. */
+  @IsOptional() @Transform(trim) @IsString() @Length(1, 60) agent?: string;
 }
 
 @Controller('bot')
@@ -64,6 +82,7 @@ export class BotController {
     private readonly cases: CaseService,
     private readonly candles: CandleStore,
     private readonly providers: ProvidersService,
+    private readonly chat: ChatService,
   ) {}
 
   @Get('accounts') list() {
@@ -122,7 +141,18 @@ export class BotController {
       )
     )
       throw new BadRequestException('An account with this name already exists');
+    if (body.isBlind && body.brain !== 'EXTERNAL')
+      throw new BadRequestException('Only a chat bot can be blind');
+    if (body.isBlind) this.checkNoOtherBlind();
     const startDay = this.startFrom(body.startDay);
+    if (
+      body.brain === 'EXTERNAL' &&
+      !body.isBlind &&
+      startDay !== this.candles.completeThrough
+    )
+      throw new BadRequestException(
+        'A chat that sees stock names could look up what happened on past days. Start it at the newest day, or make a blind bot.',
+      );
     if (body.brain === 'AI') {
       if (!body.providerId || !body.model)
         throw new BadRequestException('Choose an AI provider and a model');
@@ -150,11 +180,34 @@ export class BotController {
     return this.summary(account);
   }
 
+  /** What a chat is asked. One route for each kind, so a blind chat never sees an open question. */
+  @Get('pending') pending(@Query() { kind }: PendingQuery) {
+    return kind === 'blind'
+      ? this.chat.pendingBlind()
+      : this.chat.pendingOpen();
+  }
+
+  @Post('accounts/:id/decisions') answer(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: AnswerDto,
+  ) {
+    const saved = this.chat.answer(
+      this.find(id),
+      body.id,
+      body.action,
+      body.reason,
+      body.agent,
+    );
+    void this.runner.runFree();
+    return saved;
+  }
+
   @Patch('accounts/:id') update(
     @Param('id', ParseIntPipe) id: number,
     @Body() body: UpdateAccountDto,
   ) {
     const account = this.find(id);
+    if (body.isActive && account.isBlind) this.checkNoOtherBlind(id);
     if (body.maxCalls) account.maxCalls = body.maxCalls;
     if (body.isActive !== undefined) {
       account.isActive = body.isActive;
@@ -219,7 +272,7 @@ export class BotController {
     };
   }
 
-  /** The newest decisions. The pattern a stopped AI bot waits at comes first, with the reason in place of a decision. */
+  /** The newest decisions. The pattern a stopped bot waits at comes first, with the reason in place of a decision. */
   private decisions(account: BotAccount) {
     const made = this.training
       .allDecisions()
@@ -235,7 +288,7 @@ export class BotController {
         pattern: c!.pattern,
         action: d.action,
         confidence: d.confidence ?? null,
-        reason: d.reason,
+        reason: account.reasons?.[d.caseId] ?? d.reason,
         outcome: account.outcomes[d.caseId] ?? null,
         /** What the trade would have made, whether or not it was taken. */
         resultR:
@@ -254,7 +307,10 @@ export class BotController {
         action: account.blocked!.status,
         confidence: null,
         reason: account.note ?? '',
-        outcome: 'Not asked yet',
+        outcome:
+          account.blocked!.status === 'WAITING_FOR_ANSWER'
+            ? 'Not answered yet'
+            : 'Not asked yet',
         resultR: null,
       },
       ...made,
@@ -320,6 +376,7 @@ export class BotController {
       id: a.id,
       name: a.name,
       brain: a.brain,
+      isBlind: a.isBlind ?? false,
       provider: a.providerName ?? null,
       model: a.model ?? null,
       startCash: a.startCash,
@@ -365,6 +422,9 @@ export class BotController {
         model: o.model,
         promptVersion: PROMPT_VERSION,
       }),
+      // A blind chat gets the same input as the AI bots.
+      ...(brain === 'EXTERNAL' &&
+        o.isBlind && { isBlind: true, promptVersion: PROMPT_VERSION }),
       startCash,
       riskPct: o.riskPct ?? 1,
       maxOpen: o.maxOpen ?? 5,
@@ -382,6 +442,17 @@ export class BotController {
       trades: [],
       values: [],
     };
+  }
+
+  /** The 60 days shown to one bot could hold what happened after an older pattern of the other. */
+  private checkNoOtherBlind(id?: number): void {
+    const other = this.bots.accounts.find(
+      (a) => a.isBlind && a.isActive && a.id !== id,
+    );
+    if (other)
+      throw new ConflictException(
+        `Only one blind bot can run at a time, or its questions could give away the answers of another. Pause "${other.name}" first.`,
+      );
   }
 
   /** Never reuses an id: old decisions in the training file keep theirs. */

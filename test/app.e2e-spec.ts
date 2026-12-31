@@ -370,6 +370,144 @@ describe('VoltTrade API', () => {
       .expect(204);
   });
 
+  it('lets a blind chat practise on past days', async () => {
+    const { body: bot } = await post('/bot/accounts', {
+      name: 'Blind chat',
+      brain: 'EXTERNAL',
+      isBlind: true,
+      startDay: '2026-11-30',
+    }).expect(201);
+    expect(bot).toMatchObject({ brain: 'EXTERNAL', isBlind: true });
+    const { body: estimate } = await get('/bot/estimate?startDay=2026-11-30');
+    const pending = async () =>
+      (await get('/bot/pending?kind=blind').expect(200)).body as {
+        accountId: number;
+        left: number;
+        pattern: { id: string; facts: object } | null;
+      }[];
+    const patch = (body: object) =>
+      http()
+        .patch(`/api/bot/accounts/${bot.id}`)
+        .set('Cookie', cookie)
+        .send(body);
+    // Later bars in the questions of a second bot would show this one what happened.
+    const second = {
+      name: 'Second blind chat',
+      brain: 'EXTERNAL',
+      isBlind: true,
+      startDay: '2026-10-30',
+    };
+    const { body: refused } = await post('/bot/accounts', second).expect(409);
+    expect(refused.message).toContain('Pause');
+    await patch({ isActive: false }).expect(200);
+    const { body: other } = await post('/bot/accounts', second).expect(201);
+    await patch({ isActive: true }).expect(409);
+    await http()
+      .delete(`/api/bot/accounts/${other.id}`)
+      .set('Cookie', cookie)
+      .expect(204);
+    await patch({ isActive: true }).expect(200);
+    const { BotRunner } = jest.requireActual<
+      typeof import('../src/bot/bot.runner')
+    >('../src/bot/bot.runner');
+    const runAll = jest.spyOn(app.get(BotRunner), 'runAll');
+    const answers = `/bot/accounts/${bot.id}/decisions`;
+    const answer = (id: string, more: object = {}) =>
+      post(answers, { id, action: 'TAKE', reason: 'Strong volume', ...more });
+
+    const [first] = await pending();
+    expect(first).toMatchObject({
+      accountId: bot.id,
+      left: estimate.patterns,
+    });
+    const id = first.pattern!.id;
+    for (const wrong of [
+      { action: 'ERROR' },
+      { reason: '  ' },
+      { reason: 'x'.repeat(301) },
+      { agent: 'x'.repeat(61) },
+      { accountId: 1 },
+    ])
+      await answer(id, wrong).expect(400);
+    await http()
+      .post(`/api${answers}`)
+      .send({ id, action: 'TAKE', reason: 'No login' })
+      .expect(401);
+    await http().get('/api/bot/pending?kind=blind').expect(401);
+    await get('/bot/pending').expect(400);
+    await answer(id, { agent: 'Claude' })
+      .expect(201)
+      .expect({ saved: true, left: estimate.patterns - 1 });
+    await answer(id).expect(409);
+    const { body: accounts } = await get('/bot/accounts');
+    const rules = accounts.find((a: { brain: string }) => a.brain === 'RULES');
+    await post(`/bot/accounts/${rules.id}/decisions`, {
+      id,
+      action: 'TAKE',
+      reason: 'Not a chat bot',
+    }).expect(400);
+    await post('/bot/accounts/999/decisions', {
+      id,
+      action: 'TAKE',
+      reason: 'No such bot',
+    }).expect(404);
+
+    const detail = async () => (await get(`/bot/accounts/${bot.id}`)).body;
+    await until(async () => (await detail()).blockedBy !== null);
+    const [waiting, answered] = (await detail()).decisions;
+    expect(waiting).toMatchObject({
+      action: 'WAITING_FOR_ANSWER',
+      outcome: 'Not answered yet',
+    });
+    expect(answered).toMatchObject({ action: 'TAKE', reason: 'Strong volume' });
+    for (
+      let next = (await pending())[0];
+      next.pattern;
+      [next] = await pending()
+    )
+      await answer(next.pattern.id).expect(201);
+    await until(async () => (await detail()).daysLeft === 0);
+    // It would ask a busy AI again after every answer.
+    expect(runAll).not.toHaveBeenCalled();
+    runAll.mockRestore();
+    const finished = await detail();
+    expect(finished).toMatchObject({ note: null, blockedBy: null });
+    expect(finished.choices.errors).toBe(0);
+    expect(finished.check.problems).toEqual([]);
+    // Not in the comparison of the AI bots: they would lose the patterns that this one was not asked.
+    const { body: comparison } = await get('/bot/compare');
+    expect(comparison.rows).toHaveLength(2);
+    await http()
+      .delete(`/api/bot/accounts/${bot.id}`)
+      .set('Cookie', cookie)
+      .expect(204);
+  });
+
+  it('starts an open chat bot only at the newest day', async () => {
+    const wanted = { name: 'Open chat', brain: 'EXTERNAL' };
+    const { body: refused } = await post('/bot/accounts', {
+      ...wanted,
+      startDay: '2026-11-30',
+    }).expect(400);
+    expect(refused.message).toContain('blind');
+    await post('/bot/accounts', {
+      ...wanted,
+      brain: 'RULES',
+      isBlind: true,
+    }).expect(400);
+    const { body: bot } = await post('/bot/accounts', wanted).expect(201);
+    expect(bot).toMatchObject({ isBlind: false, startDay: '2026-12-24' });
+    await get('/bot/pending?kind=open')
+      .expect(200)
+      .expect([
+        { accountId: bot.id, name: 'Open chat', deadline: null, patterns: [] },
+      ]);
+    await http()
+      .delete(`/api/bot/accounts/${bot.id}`)
+      .set('Cookie', cookie)
+      .expect(204);
+  });
+
   it('serves stocks, candles, and the watchlist', async () => {
     const { body: stocks } = await get('/stocks').expect(200);
     expect(stocks).toHaveLength(50);
@@ -546,7 +684,7 @@ describe('VoltTrade API', () => {
     await upload(Buffer.from('hello')).expect(400);
     await get('/transfer').expect(200).expect({ pending: null });
     const { body } = await upload(file as Buffer).expect(200);
-    expect(body.pending).toMatchObject({ bots: 4, journalTrades: 1 });
+    expect(body.pending).toMatchObject({ bots: 6, journalTrades: 1 });
     await http()
       .delete('/api/transfer/import')
       .set('Cookie', cookie)
